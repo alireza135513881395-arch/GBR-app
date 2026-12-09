@@ -71,7 +71,7 @@ jobs:
 
           gradle_file = Path("android/app/build.gradle")
           text = gradle_file.read_text()
-          pattern = r'buildTypes\\s*\\{\\s*release\\s*\\{'
+          pattern = r'buildTypes\s*\{\s*release\s*\{'
           replacement = """signingConfigs {
                   release {
                       storeFile file("island-release.jks")
