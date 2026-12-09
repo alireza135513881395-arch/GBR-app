@@ -51,6 +51,22 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
+      - name: Prepare App Icon Assets
+        run: |
+          python3 -m pip install --quiet pillow
+          mkdir -p assets
+          python3 - <<'PY'
+          from PIL import Image
+          from pathlib import Path
+          src = Image.open("public/app-icon-source.png").convert("RGBA")
+          src.resize((1024, 1024), Image.Resampling.LANCZOS).save("assets/icon-only.png", optimize=True)
+          src.resize((1024, 1024), Image.Resampling.LANCZOS).save("assets/icon-foreground.png", optimize=True)
+          src.resize((192, 192), Image.Resampling.LANCZOS).save("public/pwa-192x192.png", optimize=True)
+          src.resize((512, 512), Image.Resampling.LANCZOS).save("public/pwa-512x512.png", optimize=True)
+          src.resize((512, 512), Image.Resampling.LANCZOS).save("public/pwa-maskable-512x512.png", optimize=True)
+          src.resize((180, 180), Image.Resampling.LANCZOS).save("public/apple-touch-icon.png", optimize=True)
+          PY
+
       - name: Generate App Icons
         run: npx capacitor-assets generate --android
 
