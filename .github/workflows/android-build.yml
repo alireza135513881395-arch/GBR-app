@@ -61,6 +61,7 @@ jobs:
           src = Image.open("public/app-icon-source.png").convert("RGBA")
           src.resize((1024, 1024), Image.Resampling.LANCZOS).save("assets/icon-only.png", optimize=True)
           src.resize((1024, 1024), Image.Resampling.LANCZOS).save("assets/icon-foreground.png", optimize=True)
+          Image.new("RGBA", (1024, 1024), (0, 0, 0, 255)).save("assets/icon-background.png", optimize=True)
           src.resize((192, 192), Image.Resampling.LANCZOS).save("public/pwa-192x192.png", optimize=True)
           src.resize((512, 512), Image.Resampling.LANCZOS).save("public/pwa-512x512.png", optimize=True)
           src.resize((512, 512), Image.Resampling.LANCZOS).save("public/pwa-maskable-512x512.png", optimize=True)
