@@ -53,7 +53,7 @@ jobs:
 
       - name: Prepare App Icon Assets
         run: |
-          python3 -m pip install --quiet pillow
+          python3 -m pip install --break-system-packages --quiet pillow
           mkdir -p assets
           python3 - <<'PY'
           from PIL import Image
