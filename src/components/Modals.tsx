@@ -16,27 +16,48 @@ import {
   LogOut,
   Map as MapIcon,
   MinusCircle,
+  Moon,
   Play,
+  Radar,
   Save,
   Settings,
   ShieldCheck,
   Sparkles,
   Sprout,
+  Sun,
   Swords,
   X,
 } from 'lucide-react';
-import { ITEMS, RECIPES } from '../data/gameData';
+import {
+  ASHPEAK_WORLD_HEIGHT,
+  ASHPEAK_WORLD_WIDTH,
+  ITEMS,
+  MIST_WORLD_HEIGHT,
+  MIST_WORLD_WIDTH,
+  RECIPES,
+  REGION_META,
+  SHADOW_WORLD_HEIGHT,
+  SHADOW_WORLD_WIDTH,
+  VAULT_WORLD_HEIGHT,
+  VAULT_WORLD_WIDTH,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  detectDeviceGraphicsTier,
+} from '../data/gameData';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import {
   Difficulty,
   GameSettings,
   GameState,
+  GraphicsQuality,
   ItemCategory,
   ItemId,
   MilestoneBanner,
   OverlayId,
+  RegionId,
   SkillLevels,
 } from '../types/game';
+import { getIslandCoastlinePoints, MAIN_STREAM_POINTS } from '../utils/gameSimulation';
 import { AnimalIcon, ItemIcon } from './GameIcons';
 
 const ModalShell: React.FC<{
@@ -88,6 +109,9 @@ export const InventoryModal: React.FC<{
             <h1 className="font-headline text-2xl sm:text-3xl leading-none">Inventory</h1>
             <p className="font-label text-xs text-light-on-surface-variant">
               Stored locally on device · {ownedIds.length} item types carried
+              {gameState.structures.some((s) => s.type === 'storage')
+                ? ' · Storage Barn reduces collapse loss to 10%'
+                : ''}
             </p>
           </div>
         </div>
@@ -205,7 +229,7 @@ export const InventoryModal: React.FC<{
                 onClick={() => onUseOrEat(activeItem.id)}
                 className="w-full min-h-11 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 font-label text-sm active:translate-y-0.5"
               >
-                Eat {activeItem.name}
+                {activeItem.id === 'bandage' ? 'Apply Bandage (+42 HP)' : `Eat ${activeItem.name}`}
               </button>
             )}
             {activeItem.equipSlot && activeQty > 0 && (
@@ -655,20 +679,130 @@ export const MapModal: React.FC<{
   gameState: GameState;
   onClose: () => void;
   onLaunchBoat: () => void;
-}> = ({ gameState, onClose, onLaunchBoat }) => {
+  onVoyage: (destination: RegionId) => void;
+}> = ({ gameState, onClose, onLaunchBoat, onVoyage }) => {
   const hasBoatKit = (gameState.inventory.boat_kit || 0) > 0;
-  const pxPct = Math.max(8, Math.min(92, (gameState.player.x / 2200) * 100));
-  const pyPct = Math.max(10, Math.min(90, (gameState.player.y / 1560) * 100));
+  const activeRegion: RegionId = gameState.activeRegion || 'main';
+  const isScouting = gameState.scoutTimer > 0;
+  const boatsReady = gameState.mistReefUnlocked;
+
+  const projectMain = (wx: number, wy: number) => ({
+    x: 245 + (wx / WORLD_WIDTH) * 285,
+    y: 44 + (wy / WORLD_HEIGHT) * 228,
+  });
+
+  const projectMist = (wx: number, wy: number) => ({
+    x: 565 + (wx / MIST_WORLD_WIDTH) * 195,
+    y: 38 + (wy / MIST_WORLD_HEIGHT) * 140,
+  });
+
+  const projectShadow = (wx: number, wy: number) => ({
+    x: 28 + (wx / SHADOW_WORLD_WIDTH) * 210,
+    y: 256 + (wy / SHADOW_WORLD_HEIGHT) * 175,
+  });
+
+  const projectAshpeak = (wx: number, wy: number) => ({
+    x: 545 + (wx / ASHPEAK_WORLD_WIDTH) * 215,
+    y: 250 + (wy / ASHPEAK_WORLD_HEIGHT) * 175,
+  });
+
+  const projectVault = (wx: number, wy: number) => ({
+    x: 315 + (wx / VAULT_WORLD_WIDTH) * 185,
+    y: 318 + (wy / VAULT_WORLD_HEIGHT) * 130,
+  });
+
+  const projectByRegion = (reg: RegionId, wx: number, wy: number) => {
+    switch (reg) {
+      case 'mist_reef':
+        return projectMist(wx, wy);
+      case 'shadow_hollow':
+        return projectShadow(wx, wy);
+      case 'ashpeak_isle':
+        return projectAshpeak(wx, wy);
+      case 'sunken_vault':
+        return projectVault(wx, wy);
+      default:
+        return projectMain(wx, wy);
+    }
+  };
+
+  const toPolygonPoints = (
+    pts: { x: number; y: number }[],
+    projector: (wx: number, wy: number) => { x: number; y: number }
+  ) =>
+    pts
+      .map((p) => {
+        const mapped = projector(p.x, p.y);
+        return `${mapped.x.toFixed(1)},${mapped.y.toFixed(1)}`;
+      })
+      .join(' ');
+
+  const mainShallowPts = toPolygonPoints(getIslandCoastlinePoints('main', 56, 48), projectMain);
+  const mainSandPts = toPolygonPoints(getIslandCoastlinePoints('main', 56, 0), projectMain);
+  const mainGrassPts = toPolygonPoints(getIslandCoastlinePoints('main', 56, -75), projectMain);
+
+  const mistShallowPts = toPolygonPoints(getIslandCoastlinePoints('mist_reef', 44, 42), projectMist);
+  const mistSandPts = toPolygonPoints(getIslandCoastlinePoints('mist_reef', 44, 0), projectMist);
+  const mistGrassPts = toPolygonPoints(getIslandCoastlinePoints('mist_reef', 44, -60), projectMist);
+
+  const shadowShallowPts = toPolygonPoints(getIslandCoastlinePoints('shadow_hollow', 48, 44), projectShadow);
+  const shadowSandPts = toPolygonPoints(getIslandCoastlinePoints('shadow_hollow', 48, 0), projectShadow);
+  const shadowGrassPts = toPolygonPoints(getIslandCoastlinePoints('shadow_hollow', 48, -65), projectShadow);
+
+  const ashShallowPts = toPolygonPoints(getIslandCoastlinePoints('ashpeak_isle', 48, 42), projectAshpeak);
+  const ashSandPts = toPolygonPoints(getIslandCoastlinePoints('ashpeak_isle', 48, 0), projectAshpeak);
+  const ashGrassPts = toPolygonPoints(getIslandCoastlinePoints('ashpeak_isle', 48, -65), projectAshpeak);
+
+  const vaultPts = toPolygonPoints(getIslandCoastlinePoints('sunken_vault', 44, 0), projectVault);
+
+  const streamPath = MAIN_STREAM_POINTS.map(([wx, wy], idx) => {
+    const p = projectMain(wx, wy);
+    return `${idx === 0 ? 'M' : 'L'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`;
+  }).join(' ');
+
+  const ruinsPin = projectMain(1550, 560);
+  const pondPin = projectMain(1760, 1110);
+  const dockPin = projectMain(1520, 1720);
+  const mistDockPin = projectMist(395, 710);
+  const mistObeliskPin = projectMist(1140, 470);
+  const shadowDockPin = projectShadow(430, 1080);
+  const ashDockPin = projectAshpeak(430, 990);
+
+  const playerPin = projectByRegion(activeRegion, gameState.player.x, gameState.player.y);
+
+  const scoutNodes = isScouting
+    ? gameState.nodes.filter(
+        (n) =>
+          (n.region || 'main') === activeRegion &&
+          n.hp > 0 &&
+          (Boolean(n.clueId || n.bookId) ||
+            n.type === 'ruin_relic' ||
+            n.type === 'metal_vein' ||
+            n.type === 'obsidian_vein' ||
+            n.type === 'ancient_chest' ||
+            n.type === 'reef_crystal' ||
+            n.type === 'mist_obelisk')
+      )
+    : [];
+
+  const surfaceIslands: { id: RegionId; buttonColor: string }[] = [
+    { id: 'main', buttonColor: 'bg-light-primary-container text-light-on-primary' },
+    { id: 'mist_reef', buttonColor: 'bg-light-tertiary text-light-on-tertiary' },
+    { id: 'shadow_hollow', buttonColor: 'bg-light-secondary text-light-on-secondary' },
+    { id: 'ashpeak_isle', buttonColor: 'bg-light-error text-light-on-error' },
+  ];
 
   return (
-    <ModalShell label="Map and Island Discovery">
+    <ModalShell label="Map and Archipelago Discovery">
       <header className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-light-outline-variant pb-2.5">
         <div className="flex items-center gap-2.5">
           <MapIcon className="w-7 h-7 text-light-tertiary" />
           <div>
-            <h1 className="font-headline text-2xl sm:text-3xl leading-none">Map &amp; Island Discovery</h1>
+            <h1 className="font-headline text-2xl sm:text-3xl leading-none">Archipelago &amp; Cavern Map</h1>
             <p className="font-label text-xs text-light-on-surface-variant">
-              Discovered {gameState.discoveredZones.length}/6 Island Zones · Build an Outrigger Boat to unlock Mist Reef
+              Charted {gameState.discoveredZones.length} Zones · Active:{' '}
+              {REGION_META[activeRegion].name}
+              {isScouting ? ` · Watchtower Scout Active (${Math.ceil(gameState.scoutTimer)}s)` : ''}
             </p>
           </div>
         </div>
@@ -683,106 +817,221 @@ export const MapModal: React.FC<{
       </header>
 
       <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-stretch">
-        <div className="md:col-span-8 relative rounded-xl border-2 border-wood-border overflow-hidden bg-light-tertiary-container min-h-[260px] sm:min-h-[340px]">
-          <svg viewBox="0 0 800 480" className="w-full h-full object-cover" aria-label="Archipelago map">
-            <rect width="800" height="480" fill="#0D6FB8" />
-            {/* Starter Island */}
-            <ellipse cx="320" cy="250" rx="220" ry="165" fill="#2BB5E8" />
-            <ellipse cx="320" cy="250" rx="195" ry="140" fill="#F2CF7E" />
-            <ellipse cx="320" cy="245" rx="168" ry="118" fill="#5CA232" />
-            {/* Northern Ruins */}
-            <rect x="295" y="145" width="52" height="32" rx="6" fill="#90A4AE" stroke="#37474F" strokeWidth="2" />
-            <text x="321" y="138" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="bold">Northern Ruins</text>
-            {/* Pond */}
-            <ellipse cx="395" cy="260" rx="26" ry="18" fill="#1E88E5" stroke="#FFFFFF" strokeWidth="1.5" />
-            {/* Dock */}
-            <rect x="305" y="375" width="32" height="22" rx="3" fill="#A05A2C" stroke="#4C2700" strokeWidth="2" />
-            <text x="321" y="415" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="bold">Southern Dock</text>
-            {/* Mist Reef (East) */}
-            <g opacity={gameState.mistReefUnlocked ? 1 : 0.65}>
-              <ellipse cx="660" cy="180" rx="88" ry="62" fill="#2BB5E8" />
-              <ellipse cx="660" cy="180" rx="68" ry="44" fill="#F2CF7E" />
-              <ellipse cx="660" cy="180" rx="52" ry="30" fill="#388E3C" />
-              <text x="660" y="128" textAnchor="middle" fill="#FFFFFF" fontSize="13" fontWeight="bold">
-                Mist Reef {gameState.mistReefUnlocked ? '(Unlocked)' : '(Locked)'}
+        <div className="md:col-span-8 relative rounded-xl border-2 border-wood-border overflow-hidden bg-light-tertiary-container flex items-center justify-center">
+          <svg viewBox="0 0 800 480" className="w-full h-full" aria-label="Archipelago map">
+            <defs>
+              <clipPath id="playerPortraitClip">
+                <circle cx={playerPin.x} cy={playerPin.y} r="14" />
+              </clipPath>
+            </defs>
+            <rect width="800" height="480" fill="#0B5E9C" />
+
+            {/* Starter Island (North-Center) */}
+            <polygon points={mainShallowPts} fill="#2BB5E8" />
+            <polygon points={mainSandPts} fill="#F2CF7E" />
+            <polygon points={mainGrassPts} fill="#5CA232" />
+            <path d={streamPath} stroke="#1E88E5" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+            <ellipse cx={pondPin.x} cy={pondPin.y} rx="12" ry="8" fill="#1E88E5" stroke="#FFFFFF" strokeWidth="1.2" />
+            <rect x={ruinsPin.x - 14} y={ruinsPin.y - 8} width="28" height="16" rx="4" fill="#90A4AE" stroke="#37474F" strokeWidth="1.5" />
+            <text x={ruinsPin.x} y={ruinsPin.y - 12} textAnchor="middle" fill="#FFFFFF" fontSize="10" fontWeight="bold">
+              Northern Ruins
+            </text>
+            <rect x={dockPin.x - 9} y={dockPin.y - 6} width="18" height="12" rx="3" fill="#A05A2C" stroke="#4C2700" strokeWidth="1.5" />
+            <text x={387} y={32} textAnchor="middle" fill="#FFFFFF" fontSize="11.5" fontWeight="bold">
+              Starter Island
+            </text>
+
+            {/* Placed Player Structures */}
+            {gameState.structures.map((st) => {
+              const p = projectMain(st.x, st.y);
+              const color =
+                st.type === 'campfire'
+                  ? '#FF7043'
+                  : st.type === 'house'
+                  ? '#FFB74D'
+                  : st.type === 'watchtower'
+                  ? '#F5B82E'
+                  : '#D7CCC8';
+              return (
+                <circle
+                  key={st.id}
+                  cx={p.x}
+                  cy={p.y}
+                  r={st.type === 'house' || st.type === 'watchtower' ? 4.2 : 3}
+                  fill={color}
+                  stroke="#3E2723"
+                  strokeWidth="1.2"
+                />
+              );
+            })}
+
+            {/* Mist Reef (North-East) */}
+            <g opacity={boatsReady ? 1 : 0.7}>
+              <polygon points={mistShallowPts} fill="#2BB5E8" />
+              <polygon points={mistSandPts} fill="#F2CF7E" />
+              <polygon points={mistGrassPts} fill="#388E3C" />
+              <rect x={mistDockPin.x - 6} y={mistDockPin.y - 5} width="12" height="10" rx="2" fill="#A05A2C" stroke="#4C2700" strokeWidth="1.2" />
+              <circle cx={mistObeliskPin.x} cy={mistObeliskPin.y} r="4.5" fill="#4DD0E1" stroke="#FFFFFF" strokeWidth="1.2" />
+              <text x="662" y="28" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="bold">
+                Mist Reef {boatsReady ? '' : '(Locked)'}
               </text>
             </g>
-            {/* Sunken Spire (South-East) */}
-            <g opacity="0.5">
-              <ellipse cx="690" cy="370" rx="60" ry="42" fill="#2BB5E8" />
-              <ellipse cx="690" cy="370" rx="40" ry="26" fill="#78909C" />
-              <text x="690" y="336" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="bold">Sunken Spire</text>
-            </g>
-            {/* Dotted sailing route */}
-            <path d="M335 385 Q520 330 615 215" stroke="#F5B82E" strokeWidth="3" strokeDasharray="8 6" fill="none" />
-          </svg>
 
-          {/* Live Player Pin on Starter Island */}
-          <div
-            style={{ left: `${pxPct * 0.65 + 7}%`, top: `${pyPct * 0.66 + 15}%` }}
-            className="absolute -translate-x-1/2 -translate-y-1/2 flex flex-col items-center pointer-events-none"
-          >
-            <img
-              src="/assets/game/explorer_portrait.png"
-              alt="You"
-              className="w-8 h-8 rounded-full border-2 border-gold shadow-lg"
-            />
-            <span className="px-1.5 rounded bg-dark-surface/85 text-gold font-label text-[10px]">You</span>
-          </div>
+            {/* Shadow Hollow (South-West) */}
+            <g opacity={boatsReady ? 1 : 0.7}>
+              <polygon points={shadowShallowPts} fill="#1E5252" />
+              <polygon points={shadowSandPts} fill="#8E7D60" />
+              <polygon points={shadowGrassPts} fill="#3D5C3A" />
+              <rect x={shadowDockPin.x - 6} y={shadowDockPin.y - 5} width="12" height="10" rx="2" fill="#A05A2C" stroke="#4C2700" strokeWidth="1.2" />
+              <text x="133" y="246" textAnchor="middle" fill="#E0F2F1" fontSize="11" fontWeight="bold">
+                Shadow Hollow {boatsReady ? '' : '(Locked)'}
+              </text>
+            </g>
+
+            {/* Ashpeak Isle (South-East) */}
+            <g opacity={boatsReady ? 1 : 0.7}>
+              <polygon points={ashShallowPts} fill="#37474F" />
+              <polygon points={ashSandPts} fill="#524C48" />
+              <polygon points={ashGrassPts} fill="#332F2D" />
+              <circle cx={projectAshpeak(1560, 810).x} cy={projectAshpeak(1560, 810).y} r="10" fill="#FF5722" fillOpacity="0.8" />
+              <rect x={ashDockPin.x - 6} y={ashDockPin.y - 5} width="12" height="10" rx="2" fill="#A05A2C" stroke="#4C2700" strokeWidth="1.2" />
+              <text x="652" y="242" textAnchor="middle" fill="#FFCCBC" fontSize="11" fontWeight="bold">
+                Ashpeak Isle {boatsReady ? '' : '(Locked)'}
+              </text>
+            </g>
+
+            {/* Sunken Vault Underground Inset (Bottom-Center) */}
+            <g opacity={gameState.sunkenVaultUnlocked || activeRegion === 'sunken_vault' ? 1 : 0.72}>
+              <rect x="298" y="302" width="218" height="162" rx="12" fill="#11141E" stroke="#4DD0E1" strokeWidth="1.8" strokeDasharray="4 4" />
+              <polygon points={vaultPts} fill="#363C4E" stroke="#1B1E28" strokeWidth="2" />
+              <text x="407" y="456" textAnchor="middle" fill="#80DEEA" fontSize="10.5" fontWeight="bold">
+                Sunken Vault (Underground)
+              </text>
+            </g>
+
+            {/* Sailing Routes */}
+            <g stroke="#F5B82E" strokeWidth="2.2" strokeDasharray="6 6" fill="none" opacity="0.85">
+              <path d={`M${dockPin.x + 8} ${dockPin.y} Q520 190 ${mistDockPin.x} ${mistDockPin.y}`} />
+              <path d={`M${dockPin.x - 8} ${dockPin.y} Q265 280 ${shadowDockPin.x + 8} ${shadowDockPin.y}`} />
+              <path d={`M${dockPin.x + 8} ${dockPin.y} Q500 285 ${ashDockPin.x - 8} ${ashDockPin.y}`} />
+            </g>
+
+            {/* Watchtower Scouted Clues & Rare Nodes */}
+            {scoutNodes.map((n) => {
+              const p = projectByRegion(activeRegion, n.x, n.y);
+              const isClue = Boolean(n.clueId || n.bookId) || n.type === 'mist_obelisk' || n.type === 'ancient_chest';
+              return (
+                <g key={n.id}>
+                  <circle cx={p.x} cy={p.y} r="8" fill="none" stroke={isClue ? '#F5B82E' : '#4DD0E1'} strokeWidth="2" />
+                  <circle cx={p.x} cy={p.y} r="3" fill={isClue ? '#F5B82E' : '#4DD0E1'} />
+                </g>
+              );
+            })}
+
+            {/* Live Player Pin */}
+            <g>
+              <circle cx={playerPin.x} cy={playerPin.y} r="17" fill="#F5B82E" stroke="#3E2723" strokeWidth="2.5" />
+              <image
+                href="/assets/game/explorer_portrait.png"
+                x={playerPin.x - 14}
+                y={playerPin.y - 14}
+                width="28"
+                height="28"
+                clipPath="url(#playerPortraitClip)"
+                preserveAspectRatio="xMidYMid slice"
+              />
+              <rect x={playerPin.x - 18} y={playerPin.y + 18} width="36" height="14" rx="5" fill="#1B1108" stroke="#F5B82E" strokeWidth="1" />
+              <text x={playerPin.x} y={playerPin.y + 28} textAnchor="middle" fill="#F5B82E" fontSize="9.5" fontWeight="bold">
+                YOU
+              </text>
+            </g>
+          </svg>
         </div>
 
-        <aside className="md:col-span-4 flex flex-col gap-2.5">
-          <article className="p-3 rounded-xl bg-light-surface-container-low border-2 border-light-primary">
+        <aside className="md:col-span-4 flex flex-col gap-2 max-h-[60vh] overflow-y-auto game-scroll pr-1">
+          {!boatsReady && (
+            <article className="p-3 rounded-xl bg-light-surface-container-low border-2 border-gold flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <h2 className="font-title text-sm">Outrigger Boat Unlock</h2>
+                <Anchor className="w-4 h-4 text-light-tertiary" />
+              </div>
+              <p className="font-body text-xs text-light-on-surface-variant">
+                {hasBoatKit || gameState.boatBuilt
+                  ? 'Launch your Outrigger Boat to unlock Mist Reef, Shadow Hollow, and Ashpeak Isle!'
+                  : 'Craft an Outrigger Boat Kit at your Workshop to sail across the archipelago.'}
+              </p>
+              {(hasBoatKit || gameState.boatBuilt) && (
+                <button
+                  type="button"
+                  onClick={onLaunchBoat}
+                  className="w-full min-h-10 inline-flex items-center justify-center gap-1.5 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 font-label text-xs active:translate-y-0.5"
+                >
+                  <Anchor className="w-4 h-4" />
+                  <span>Launch Boat &amp; Chart Islands</span>
+                </button>
+              )}
+            </article>
+          )}
+
+          {surfaceIslands.map(({ id, buttonColor }) => {
+            const meta = REGION_META[id];
+            const isHere = activeRegion === id;
+            const unlocked = id === 'main' || boatsReady;
+            return (
+              <article
+                key={id}
+                className={`p-2.5 rounded-xl border-2 ${
+                  isHere
+                    ? 'bg-light-surface-container-low border-light-primary'
+                    : unlocked
+                    ? 'bg-light-surface-container-low border-wood-border'
+                    : 'bg-light-surface-dim border-wood-border opacity-85'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-title text-sm">{meta.name}</h2>
+                  <span className="font-label text-[10px] px-2 py-0.5 rounded-full bg-light-surface-dim border border-wood-border">
+                    {isHere ? 'Here Now' : meta.danger}
+                  </span>
+                </div>
+                <p className="mt-0.5 font-body text-[11px] text-light-on-surface-variant">
+                  {meta.environmentNote}
+                </p>
+                {unlocked && !isHere && (
+                  <button
+                    type="button"
+                    onClick={() => onVoyage(id)}
+                    className={`mt-2 w-full min-h-9 inline-flex items-center justify-center gap-1.5 rounded-lg ${buttonColor} border-2 border-wood-border border-b-4 font-label text-xs active:translate-y-0.5`}
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    <span>Sail to {meta.name}</span>
+                  </button>
+                )}
+              </article>
+            );
+          })}
+
+          <article className="p-2.5 rounded-xl bg-light-surface-dim border-2 border-wood-border">
             <div className="flex items-center justify-between">
-              <h2 className="font-title text-base">Starter Island</h2>
-              <span className="font-label text-xs px-2 py-0.5 rounded-full bg-light-primary-container text-light-on-primary">
-                Active
+              <h2 className="font-title text-sm">{REGION_META.sunken_vault.name}</h2>
+              <span className="font-label text-[10px] px-2 py-0.5 rounded-full bg-light-surface-container border border-wood-border">
+                {activeRegion === 'sunken_vault' ? 'Here Now' : 'Cavern'}
               </span>
             </div>
-            <p className="mt-1 font-body text-xs text-light-on-surface-variant">
-              Discovered: {gameState.discoveredZones.join(', ')}.
+            <p className="mt-0.5 font-body text-[11px] text-light-on-surface-variant">
+              Reached on foot via the Cavern Entrance at Starter Island&apos;s Northern Stone Ruins or Ashpeak Isle. Bring a Torch or Lantern!
             </p>
           </article>
 
-          <article
-            className={`p-3 rounded-xl border-2 ${
-              gameState.mistReefUnlocked
-                ? 'bg-light-surface-container-low border-light-primary'
-                : 'bg-light-surface-dim border-wood-border'
-            }`}
-          >
+          <article className="p-2.5 rounded-xl bg-light-surface-dim border-2 border-wood-border">
             <div className="flex items-center justify-between">
-              <h2 className="font-title text-base">Mist Reef</h2>
-              {gameState.mistReefUnlocked ? (
-                <CheckCircle2 className="w-5 h-5 text-light-primary" />
-              ) : (
-                <Lock className="w-4 h-4 text-light-on-surface-variant" />
-              )}
+              <h2 className="font-title text-sm">Watchtower Scouting</h2>
+              <Radar className={`w-4 h-4 ${isScouting ? 'text-gold' : 'text-light-on-surface-variant'}`} />
             </div>
-            <p className="mt-1 font-body text-xs text-light-on-surface-variant">
-              {gameState.mistReefUnlocked
-                ? 'Your Outrigger Boat is moored at the dock and Mist Reef is charted for expedition!'
-                : 'Craft an Outrigger Boat Kit at your Workshop and launch from the Southern Dock.'}
-            </p>
-            {(hasBoatKit || gameState.boatBuilt) && !gameState.mistReefUnlocked && (
-              <button
-                type="button"
-                onClick={onLaunchBoat}
-                className="mt-2 w-full min-h-10 inline-flex items-center justify-center gap-1.5 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 font-label text-xs"
-              >
-                <Anchor className="w-4 h-4" />
-                <span>Launch Boat to Mist Reef</span>
-              </button>
-            )}
-          </article>
-
-          <article className="p-3 rounded-xl bg-light-surface-dim border-2 border-wood-border">
-            <div className="flex items-center justify-between">
-              <h2 className="font-title text-base">Sunken Spire</h2>
-              <Lock className="w-4 h-4 text-light-on-surface-variant" />
-            </div>
-            <p className="mt-1 font-body text-xs text-light-on-surface-variant">
-              Future island destination beyond the outer reefs.
+            <p className="mt-0.5 font-body text-[11px] text-light-on-surface-variant">
+              {isScouting
+                ? `Active (${Math.ceil(gameState.scoutTimer)}s): Gold rings mark Story Clues & Chests; Cyan dots mark Iron, Obsidian & Crystal veins.`
+                : 'Interact with a Watchtower at base to reveal Story Clues and rare veins on your map & compass.'}
             </p>
           </article>
         </aside>
@@ -924,6 +1173,7 @@ export const MissionsModal: React.FC<{
     gameState.structures.some((s) => s.type === 'house') &&
     gameState.structures.some((s) => s.type === 'campfire');
 
+  const discoveredClueCount = gameState.clues.filter((c) => c.discovered).length;
   const tasks = [
     {
       title: 'Build a Shelter & Campfire',
@@ -944,10 +1194,38 @@ export const MissionsModal: React.FC<{
       badge: `${gameState.stats.animalsTamed}/2`,
     },
     {
-      title: 'Prepare & Launch a Boat',
-      desc: 'Craft an Outrigger Boat Kit and sail from the Southern Dock.',
-      done: gameState.mistReefUnlocked,
-      badge: gameState.mistReefUnlocked ? 'Unlocked' : 'Long-Term',
+      title: 'Sail to Mist Reef',
+      desc: 'Craft an Outrigger Boat Kit, launch at the Southern Dock, and voyage to Mist Reef.',
+      done: gameState.discoveredZones.includes('Mist Reef Outpost'),
+      badge: gameState.discoveredZones.includes('Mist Reef Outpost')
+        ? 'Charted'
+        : gameState.mistReefUnlocked
+        ? 'Ready to Sail'
+        : 'Long-Term',
+    },
+    {
+      title: 'Explore Shadow Hollow',
+      desc: 'Sail to Shadow Hollow and investigate the Abandoned Hollow Town.',
+      done: gameState.discoveredZones.includes('Abandoned Hollow Town') || gameState.discoveredZones.includes('Shadow Hollow Woods'),
+      badge: gameState.shadowHollowUnlocked || gameState.mistReefUnlocked ? 'Voyage Ready' : 'Boat Needed',
+    },
+    {
+      title: 'Brave Ashpeak Caldera',
+      desc: 'Mine Obsidian Veins and survive the Ashpeak volcanic cliffs.',
+      done: gameState.discoveredZones.includes('Ashpeak Caldera') || gameState.discoveredZones.includes('Cinder Landing'),
+      badge: gameState.ashpeakUnlocked || gameState.mistReefUnlocked ? 'Voyage Ready' : 'Boat Needed',
+    },
+    {
+      title: 'Descend into Sunken Vault',
+      desc: 'Find the cavern entrance at Northern Stone Ruins or Ashpeak Isle.',
+      done: gameState.discoveredZones.includes('Sunken Vault Caverns') || gameState.sunkenVaultUnlocked,
+      badge: 'Secret Cavern',
+    },
+    {
+      title: 'Recover Lost Memories',
+      desc: 'Inspect ruins, abandoned camps, and ancient shrines to piece together your past.',
+      done: discoveredClueCount >= gameState.clues.length,
+      badge: `${discoveredClueCount}/${gameState.clues.length}`,
     },
   ];
 
@@ -959,7 +1237,7 @@ export const MissionsModal: React.FC<{
           <div>
             <h1 className="font-headline text-2xl sm:text-3xl leading-none">Journal &amp; Story Clues</h1>
             <p className="font-label text-xs text-light-on-surface-variant">
-              Piece together your lost past while surviving on the island
+              {discoveredClueCount}/{gameState.clues.length} Story Clues recovered while surviving on the islands
             </p>
           </div>
         </div>
@@ -1027,6 +1305,179 @@ export const MissionsModal: React.FC<{
           ))}
         </div>
       </div>
+    </ModalShell>
+  );
+};
+
+/* 6B. SHELTER HOUSE REST MODAL */
+export const ShelterRestModal: React.FC<{
+  gameState: GameState;
+  onClose: () => void;
+  onRest: (mode: 'quick' | 'dawn') => void;
+}> = ({ gameState, onClose, onRest }) => (
+  <ModalShell label="Shelter House Rest" maxWidth="max-w-lg">
+    <header className="flex items-center justify-between gap-2 border-b-2 border-light-outline-variant pb-2.5">
+      <div className="flex items-center gap-2.5">
+        <Home className="w-7 h-7 text-light-secondary" />
+        <div>
+          <h1 className="font-headline text-2xl leading-none">Shelter House</h1>
+          <p className="font-label text-xs text-light-on-surface-variant">
+            Day {gameState.day} · Health {Math.round(gameState.meters.health)}% · Energy {Math.round(gameState.meters.energy)}%
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={onClose}
+        className="inline-flex items-center gap-1.5 px-3 min-h-11 rounded-xl bg-light-surface-dim text-light-on-surface border-2 border-wood-border font-label text-xs"
+      >
+        <X className="w-4 h-4" />
+        <span>Close</span>
+      </button>
+    </header>
+
+    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <article className="p-3.5 rounded-xl bg-light-surface-container-low border-2 border-wood-border flex flex-col justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 text-light-primary">
+            <Flame className="w-5 h-5" />
+            <h2 className="font-title text-base">Quick Catch-Up Rest</h2>
+          </div>
+          <p className="mt-1 font-body text-xs text-light-on-surface-variant">
+            Take a brief breather inside your shelter to restore +45 Energy and +35 Health without advancing the clock.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onRest('quick')}
+          className="w-full min-h-11 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 font-label text-sm active:translate-y-0.5"
+        >
+          Quick Rest
+        </button>
+      </article>
+
+      <article className="p-3.5 rounded-xl bg-light-surface-container-low border-2 border-wood-border flex flex-col justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 text-light-tertiary">
+            {gameState.timeOfDay > 0.6 ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+            <h2 className="font-title text-base">Sleep Until Dawn</h2>
+          </div>
+          <p className="mt-1 font-body text-xs text-light-on-surface-variant">
+            Rest safely through the night to restore 100% Health &amp; Energy, save locally, and wake at Dawn (-12 Hunger, -14 Thirst).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onRest('dawn')}
+          className="w-full min-h-11 rounded-xl bg-gold text-on-gold border-2 border-wood-border border-b-4 font-label text-sm active:translate-y-0.5"
+        >
+          Sleep Until Dawn
+        </button>
+      </article>
+    </div>
+  </ModalShell>
+);
+
+/* 6C. SHORE DOCK & VOYAGE MODAL */
+export const VoyageModal: React.FC<{
+  gameState: GameState;
+  onClose: () => void;
+  onLaunchBoat: () => void;
+  onVoyage: (destination: RegionId) => void;
+}> = ({ gameState, onClose, onLaunchBoat, onVoyage }) => {
+  const activeRegion: RegionId = gameState.activeRegion || 'main';
+  const hasBoatKit = (gameState.inventory.boat_kit || 0) > 0;
+  const sailRegions: { id: RegionId; cta: string; btnClass: string }[] = [
+    { id: 'main', cta: 'Sail Home', btnClass: 'bg-light-primary-container text-light-on-primary' },
+    { id: 'mist_reef', cta: 'Sail to Mist Reef', btnClass: 'bg-light-tertiary text-light-on-tertiary' },
+    { id: 'shadow_hollow', cta: 'Sail to Shadow Hollow', btnClass: 'bg-light-secondary text-light-on-secondary' },
+    { id: 'ashpeak_isle', cta: 'Sail to Ashpeak Isle', btnClass: 'bg-light-error text-light-on-error' },
+  ];
+
+  return (
+    <ModalShell label="Harbor and Outrigger Voyage" maxWidth="max-w-xl">
+      <header className="flex items-center justify-between gap-2 border-b-2 border-light-outline-variant pb-2.5">
+        <div className="flex items-center gap-2.5">
+          <Anchor className="w-7 h-7 text-light-tertiary" />
+          <div>
+            <h1 className="font-headline text-2xl leading-none">Archipelago Harbor</h1>
+            <p className="font-label text-xs text-light-on-surface-variant">
+              Currently moored at {REGION_META[activeRegion].name}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 px-3 min-h-11 rounded-xl bg-light-surface-dim text-light-on-surface border-2 border-wood-border font-label text-xs"
+        >
+          <X className="w-4 h-4" />
+          <span>Close</span>
+        </button>
+      </header>
+
+      {!gameState.mistReefUnlocked ? (
+        <div className="p-4 rounded-xl bg-light-surface-container-low border-2 border-wood-border flex flex-col gap-3">
+          <h2 className="font-title text-base">Prepare Outrigger Boat</h2>
+          <p className="font-body text-xs sm:text-sm text-light-on-surface-variant">
+            {hasBoatKit || gameState.boatBuilt
+              ? 'Your Outrigger Boat Kit is ready! Launch it into the cove to chart Mist Reef, Shadow Hollow, and Ashpeak Isle.'
+              : 'Craft an Outrigger Boat Kit at your Workshop (Wood ×12, Herbs ×4, Stone ×4) and return here to sail across the archipelago.'}
+          </p>
+          {hasBoatKit || gameState.boatBuilt ? (
+            <button
+              type="button"
+              onClick={onLaunchBoat}
+              className="w-full min-h-12 inline-flex items-center justify-center gap-2 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 font-label text-sm active:translate-y-0.5"
+            >
+              <Anchor className="w-4 h-4" />
+              <span>Launch Boat &amp; Unlock Islands</span>
+            </button>
+          ) : (
+            <div className="p-2.5 rounded-lg bg-light-surface-dim border border-light-outline-variant font-label text-xs text-light-on-surface-variant">
+              Boat Kit in Backpack: {gameState.inventory.boat_kit || 0} / 1
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2.5 max-h-[58vh] overflow-y-auto game-scroll pr-1">
+          {sailRegions.map(({ id, cta, btnClass }) => {
+            const meta = REGION_META[id];
+            const isHere = activeRegion === id;
+            return (
+              <article
+                key={id}
+                className="p-3 rounded-xl bg-light-surface-container-low border-2 border-wood-border flex items-center justify-between gap-3"
+              >
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h2 className="font-title text-base">{meta.name}</h2>
+                    <span className="font-label text-[10px] px-2 py-0.5 rounded-full bg-light-surface-dim border border-wood-border">
+                      {meta.danger}
+                    </span>
+                  </div>
+                  <p className="font-body text-xs text-light-on-surface-variant">
+                    {meta.environmentNote}
+                  </p>
+                </div>
+                {isHere ? (
+                  <span className="shrink-0 px-3 py-1.5 rounded-full bg-light-surface-dim border border-wood-border font-label text-xs">
+                    Docked Here
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onVoyage(id)}
+                    className={`shrink-0 px-3.5 min-h-11 rounded-xl ${btnClass} border-2 border-wood-border border-b-4 font-label text-xs active:translate-y-0.5`}
+                  >
+                    {cta}
+                  </button>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      )}
     </ModalShell>
   );
 };
@@ -1183,6 +1634,31 @@ export const PauseSettingsModal: React.FC<{
                 className="w-40 accent-light-primary"
               />
             </label>
+          </div>
+
+          <div className="flex flex-col gap-1.5 border-t border-light-outline-variant pt-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-title text-sm sm:text-base">Graphics Quality (Android Adaptive)</span>
+              <span className="font-label text-[11px] text-light-on-surface-variant capitalize">
+                Device Tier: {detectDeviceGraphicsTier()}
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {(['auto', 'low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((gq) => (
+                <button
+                  key={gq}
+                  type="button"
+                  onClick={() => onUpdateSettings({ ...settings, graphicsQuality: gq })}
+                  className={`min-h-9 rounded-lg border-2 border-wood-border font-label text-xs capitalize ${
+                    (settings.graphicsQuality || 'auto') === gq
+                      ? 'bg-light-primary-container text-light-on-primary'
+                      : 'bg-light-surface-container text-light-on-surface'
+                  }`}
+                >
+                  {gq}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex flex-col gap-2 border-t border-light-outline-variant pt-2.5">

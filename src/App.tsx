@@ -17,15 +17,18 @@ import {
   MilestoneToast,
   MissionsModal,
   PauseSettingsModal,
+  ShelterRestModal,
   SkillsModal,
+  VoyageModal,
 } from './components/Modals';
 import {
   ITEMS,
   RECIPES,
+  REGION_META,
   STRUCTURES,
-  WORLD_HEIGHT,
-  WORLD_WIDTH,
   createNewGameState,
+  getRegionBounds,
+  resolveGraphicsQuality,
 } from './data/gameData';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -36,9 +39,11 @@ import {
   MilestoneBanner,
   OverlayId,
   Particle,
+  RegionId,
   ScreenId,
   SkillLevels,
   StructureType,
+  WeatherType,
 } from './types/game';
 import { soundEngine } from './utils/audio';
 import {
@@ -46,9 +51,11 @@ import {
   canPlaceStructure,
   checkPlayerCollision,
   findNearestInteraction,
-  getDayNightInfo,
   getDiscoveredZoneAt,
+  getEffectiveDarkness,
+  getNearbyLavaVent,
   grantXp,
+  isInSwampPool,
 } from './utils/gameSimulation';
 import {
   hasLocalSave,
@@ -68,7 +75,7 @@ export default function App() {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
 
   const [buildModeStructure, setBuildModeStructure] = useState<StructureType | null>(null);
-  const [buildPreviewPos, setBuildPreviewPos] = useState({ x: 1090, y: 840 });
+  const [buildPreviewPos, setBuildPreviewPos] = useState({ x: 1490, y: 1120 });
 
   const [milestone, setMilestone] = useState<MilestoneBanner | null>(null);
   const [autosaveNotice, setAutosaveNotice] = useState<string | null>(null);
@@ -81,11 +88,19 @@ export default function App() {
   const [isPortraitMobile, setIsPortraitMobile] = useState(false);
   const [dismissPortraitTip, setDismissPortraitTip] = useState(false);
 
-  // Input refs
+  const resolvedQuality = useMemo(
+    () => resolveGraphicsQuality(settings.graphicsQuality),
+    [settings.graphicsQuality]
+  );
+
+  // Input & simulation refs
   const joystickRef = useRef({ x: 0, y: 0 });
   const keysRef = useRef<Record<string, boolean>>({});
   const stateRef = useRef(gameState);
   stateRef.current = gameState;
+  const lastNoiseRef = useRef<{ x: number; y: number; radius: number; time: number } | null>(null);
+  const lastHorrorCueRef = useRef({ heartbeat: 0, ambientCue: 0, lavaTick: 0 });
+  const vaultEntryRegionRef = useRef<RegionId>('main');
 
   // Sync audio volumes
   useEffect(() => {
@@ -102,10 +117,21 @@ export default function App() {
     return () => window.removeEventListener('resize', checkOrient);
   }, []);
 
+  const actionHandlersRef = useRef<{
+    interact: () => void;
+    attack: () => void;
+    selectHotbar: (idx: number) => void;
+  }>({
+    interact: () => {},
+    attack: () => {},
+    selectHotbar: () => {},
+  });
+
   // Keyboard movement + action shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      keysRef.current[e.key.toLowerCase()] = true;
+      const lower = e.key.toLowerCase();
+      keysRef.current[lower] = true;
       if (screen !== 'gameplay') return;
       if (e.key === 'Escape') {
         if (buildModeStructure) {
@@ -114,6 +140,17 @@ export default function App() {
           setOverlay(null);
         } else {
           setOverlay('pause_settings');
+        }
+        return;
+      }
+      if (!overlay && !buildModeStructure) {
+        if (e.key >= '1' && e.key <= '6') {
+          actionHandlersRef.current.selectHotbar(Number(e.key) - 1);
+        } else if (lower === 'e') {
+          actionHandlersRef.current.interact();
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          actionHandlersRef.current.attack();
         }
       }
     };
@@ -128,22 +165,34 @@ export default function App() {
     };
   }, [screen, overlay, buildModeStructure]);
 
-  const spawnBurst = useCallback((x: number, y: number, color: string, count = 8) => {
-    const burst: Particle[] = Array.from({ length: count }, () => {
-      const ang = Math.random() * Math.PI * 2;
-      const spd = 40 + Math.random() * 90;
-      return {
-        x,
-        y,
-        vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd,
-        color,
-        size: 2.5 + Math.random() * 2.5,
-        life: 0.55 + Math.random() * 0.25,
-      };
-    });
-    setParticles((prev) => [...prev.slice(-60), ...burst]);
-  }, []);
+  const spawnBurst = useCallback(
+    (x: number, y: number, color: string, count = 8) => {
+      const cap =
+        resolvedQuality === 'low'
+          ? 25
+          : resolvedQuality === 'medium'
+          ? 45
+          : resolvedQuality === 'high'
+          ? 75
+          : 110;
+      const actualCount = resolvedQuality === 'low' ? Math.max(3, Math.ceil(count * 0.5)) : count;
+      const burst: Particle[] = Array.from({ length: actualCount }, () => {
+        const ang = Math.random() * Math.PI * 2;
+        const spd = 40 + Math.random() * 90;
+        return {
+          x,
+          y,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd,
+          color,
+          size: 2.5 + Math.random() * 2.5,
+          life: 0.55 + Math.random() * 0.25,
+        };
+      });
+      setParticles((prev) => [...prev.slice(-cap), ...burst]);
+    },
+    [resolvedQuality]
+  );
 
   const spawnFloat = useCallback((x: number, y: number, text: string, color = '#FFFFFF') => {
     const ft: FloatingText = {
@@ -208,9 +257,11 @@ export default function App() {
 
       setGameState((prev) => {
         let next = prev;
+        const region = prev.activeRegion || 'main';
+        const bounds = getRegionBounds(region);
         const diffMult = settings.difficulty === 'easy' ? 0.65 : settings.difficulty === 'hard' ? 1.45 : 1.0;
 
-        // Movement input (joystick + keyboard)
+        // Movement input (joystick + keyboard) with swamp bog slowdown
         let mx = joystickRef.current.x;
         let my = joystickRef.current.y;
         const k = keysRef.current;
@@ -225,22 +276,23 @@ export default function App() {
         let facingX = prev.player.facingX;
         let facingY = prev.player.facingY;
         let walkPhase = prev.player.walkPhase;
+        const inBog = isInSwampPool(px, py, prev);
 
         if (mag > 0.12) {
           const nx = mx / Math.max(1, mag);
           const ny = my / Math.max(1, mag);
-          const speed = 175 * Math.min(1, mag);
-          const candX = Math.max(90, Math.min(WORLD_WIDTH - 90, px + nx * speed * dt));
-          const candY = Math.max(90, Math.min(WORLD_HEIGHT - 90, py + ny * speed * dt));
+          const speed = (inBog ? 105 : 178) * Math.min(1, mag);
+          const candX = Math.max(90, Math.min(bounds.width - 90, px + nx * speed * dt));
+          const candY = Math.max(90, Math.min(bounds.height - 90, py + ny * speed * dt));
           if (!checkPlayerCollision(candX, py, prev)) px = candX;
           if (!checkPlayerCollision(px, candY, prev)) py = candY;
           facingX = nx;
           facingY = ny;
-          walkPhase += dt * 11;
+          walkPhase += dt * (inBog ? 7 : 11);
         }
 
         // Zone discovery
-        const zone = getDiscoveredZoneAt(px, py);
+        const zone = getDiscoveredZoneAt(px, py, region);
         let discoveredZones = prev.discoveredZones;
         if (zone && !discoveredZones.includes(zone)) {
           discoveredZones = [...discoveredZones, zone];
@@ -253,7 +305,30 @@ export default function App() {
           timeOfDay -= 1;
           day += 1;
         }
-        const dayInfo = getDayNightInfo(timeOfDay);
+
+        // Dynamic Weather cycle
+        let weather: WeatherType = prev.weather || 'clear';
+        let weatherTimer = (prev.weatherTimer ?? 48) - dt;
+        if (weatherTimer <= 0) {
+          weatherTimer = 42 + Math.random() * 35;
+          if (region === 'sunken_vault') {
+            weather = 'clear';
+          } else if (region === 'ashpeak_isle') {
+            const roll = Math.random();
+            weather = roll < 0.55 ? 'ashfall' : roll < 0.85 ? 'storm' : 'clear';
+          } else if (region === 'shadow_hollow' || region === 'mist_reef') {
+            const roll = Math.random();
+            weather = roll < 0.55 ? 'mist' : roll < 0.85 ? 'storm' : 'clear';
+          } else {
+            const roll = Math.random();
+            weather = roll < 0.5 ? 'clear' : roll < 0.8 ? 'mist' : 'storm';
+          }
+          if (weather === 'storm') {
+            soundEngine.play('thunder');
+          }
+        }
+
+        const dayInfo = getEffectiveDarkness(timeOfDay, region, weather);
 
         // Survival meters
         let hunger = Math.max(0, prev.meters.hunger - 0.36 * diffMult * dt);
@@ -261,10 +336,14 @@ export default function App() {
         let energy = prev.meters.energy;
         let health = prev.meters.health;
 
-        // Near campfire/house passive energy recovery
-        const nearWarmth = prev.structures.some(
-          (s) => (s.type === 'campfire' || s.type === 'house') && Math.hypot(s.x - px, s.y - py) < 110
-        );
+        const nearWarmth =
+          (region === 'main' &&
+            prev.structures.some(
+              (s) => (s.type === 'campfire' || s.type === 'house') && Math.hypot(s.x - px, s.y - py) < 110
+            )) ||
+          prev.nodes.some(
+            (n) => (n.region || 'main') === region && n.type === 'lantern_shrine' && Math.hypot(n.x - px, n.y - py) < 115
+          );
         if (nearWarmth) {
           energy = Math.min(100, energy + 2.2 * dt);
         } else if (mag > 0.2) {
@@ -279,6 +358,15 @@ export default function App() {
           health = Math.min(100, health + 0.5 * dt);
         }
 
+        let hurtFlash = Math.max(0, prev.player.hurtFlash - dt * 3);
+        const nowSec = now / 1000;
+        if (getNearbyLavaVent(px, py, prev) && nowSec - lastHorrorCueRef.current.lavaTick > 1.2) {
+          lastHorrorCueRef.current.lavaTick = nowSec;
+          health = Math.max(0, health - 7);
+          hurtFlash = 1;
+          soundEngine.play('hit');
+        }
+
         // Crop plot growth & node respawn
         const plots = prev.plots.map((pl) => {
           if (pl.state !== 'growing') return pl;
@@ -290,7 +378,7 @@ export default function App() {
         });
 
         const nodes = prev.nodes.map((n) => {
-          let shake = Math.max(0, n.hitShake - dt * 5);
+          const shake = Math.max(0, n.hitShake - dt * 5);
           if (n.hp <= 0 && n.respawnTimer > 0) {
             const rt = n.respawnTimer - dt;
             if (rt <= 0) {
@@ -303,6 +391,22 @@ export default function App() {
 
         // Animal gentle roaming & produce
         const animals = prev.animals.map((a) => {
+          let produceTimer = a.produceTimer;
+          let produceReady = a.produceReady;
+          if (a.tamed && !produceReady) {
+            produceTimer -= dt;
+            if (produceTimer <= 0) {
+              produceReady = true;
+              produceTimer = 28;
+            }
+          }
+
+          if ((a.region || 'main') !== region) {
+            return produceTimer !== a.produceTimer || produceReady !== a.produceReady
+              ? { ...a, produceTimer, produceReady }
+              : a;
+          }
+
           let moveTimer = a.moveTimer - dt;
           let vx = a.vx;
           let vy = a.vy;
@@ -317,8 +421,8 @@ export default function App() {
               vy = Math.sin(ang) * 28;
             }
           }
-          const anchorX = a.tamed ? 1160 : a.x;
-          const anchorY = a.tamed ? 920 : a.y;
+          const anchorX = a.tamed ? 1560 : a.x;
+          const anchorY = a.tamed ? 1190 : a.y;
           let nx = a.x + vx * dt;
           let ny = a.y + vy * dt;
           if (a.tamed && Math.hypot(nx - anchorX, ny - anchorY) > 150) {
@@ -333,43 +437,106 @@ export default function App() {
             vx = 0;
             vy = 0;
           }
-          let produceTimer = a.produceTimer;
-          let produceReady = a.produceReady;
-          if (a.tamed && !produceReady) {
-            produceTimer -= dt;
-            if (produceTimer <= 0) {
-              produceReady = true;
-              produceTimer = 28;
-            }
-          }
           return { ...a, x: nx, y: ny, vx, vy, moveTimer, produceTimer, produceReady };
         });
 
-        // Enemy AI (day/night sensitivity)
-        let hurtFlash = Math.max(0, prev.player.hurtFlash - dt * 3);
-        const armorMitigation = prev.player.equippedArmor ? 1 - (ITEMS[prev.player.equippedArmor].defenseBonus || 0) : 1;
+        // Multi-State Intelligent Bandit & Enemy AI (patrol -> investigate -> chase + squad calls + distance throttling)
+        const armorMitigation = prev.player.equippedArmor
+          ? 1 - (ITEMS[prev.player.equippedArmor].defenseBonus || 0)
+          : 1;
+        const progMult = 1 + Math.min(0.4, (day - 1) * 0.04 + (prev.player.level - 1) * 0.03);
+        const recentNoise =
+          lastNoiseRef.current && nowSec - lastNoiseRef.current.time < 2.6 ? lastNoiseRef.current : null;
+
+        // Track active chasers for squad callouts
+        const chaserPositions = prev.enemies
+          .filter(
+            (e) =>
+              (e.region || 'main') === region &&
+              e.hp > 0 &&
+              e.respawnTimer <= 0 &&
+              (e.aggro || e.aiState === 'chase')
+          )
+          .map((e) => ({ x: e.x, y: e.y }));
+
+        let closestThreatDist = Infinity;
 
         const enemies = prev.enemies.map((en) => {
           if (en.hp <= 0 || en.respawnTimer > 0) {
             const rt = en.respawnTimer - dt;
             if (rt <= 0) {
-              return { ...en, x: en.homeX, y: en.homeY, hp: en.maxHp, respawnTimer: 0, aggro: false };
+              return {
+                ...en,
+                x: en.homeX,
+                y: en.homeY,
+                hp: en.maxHp,
+                respawnTimer: 0,
+                aggro: false,
+                aiState: en.patrolPoints ? ('patrol' as const) : ('guard' as const),
+              };
             }
             return { ...en, respawnTimer: rt };
           }
-          if (en.nightOnly && !dayInfo.isNight) {
-            return { ...en, aggro: false };
+          if ((en.region || 'main') !== region) {
+            return en.aggro ? { ...en, aggro: false, aiState: 'guard' as const } : en;
           }
+          if (en.nightOnly && !dayInfo.isNight) {
+            return { ...en, aggro: false, aiState: 'guard' as const };
+          }
+
           const distToPlayer = Math.hypot(px - en.x, py - en.y);
-          const detectRange = dayInfo.isNight ? 245 : 175;
-          const aggro = distToPlayer < detectRange && distToPlayer > 10;
+          // Distance throttling: distant enemies > 950px skip heavy steering
+          if (distToPlayer > 950) {
+            return en.aggro ? { ...en, aggro: false, aiState: 'patrol' as const } : en;
+          }
+
+          const isBandit = en.species.startsWith('bandit');
+          const baseDetect = en.species === 'bandit_scout' ? 225 : isBandit ? 200 : 180;
+          const detectRange = baseDetect * (dayInfo.isNight ? 1.32 : 1.0);
+          const squadAlerted =
+            isBandit &&
+            chaserPositions.some((c) => Math.hypot(c.x - en.x, c.y - en.y) < 240);
+
+          let aiState = en.aiState || (en.patrolPoints?.length ? 'patrol' : 'guard');
+          let targetX = en.targetX;
+          let targetY = en.targetY;
+          let alertTimer = Math.max(0, (en.alertTimer ?? 0) - dt);
+          let patrolIndex = en.patrolIndex ?? 0;
+
+          const directSpot = distToPlayer < detectRange && distToPlayer > 10;
+          if (directSpot || squadAlerted) {
+            if (aiState !== 'chase' && !en.aggro) {
+              soundEngine.play(isBandit ? 'horn' : en.species === 'wolf' ? 'howl' : 'whisper');
+            }
+            aiState = 'chase';
+            alertTimer = 4.5;
+          } else if (aiState === 'chase' && distToPlayer > detectRange * 1.65 && alertTimer <= 0) {
+            aiState = en.patrolPoints?.length ? 'patrol' : 'return';
+          } else if (
+            aiState !== 'chase' &&
+            recentNoise &&
+            Math.hypot(recentNoise.x - en.x, recentNoise.y - en.y) <= recentNoise.radius
+          ) {
+            aiState = 'investigate';
+            targetX = recentNoise.x;
+            targetY = recentNoise.y;
+            alertTimer = 5.0;
+          } else if (aiState === 'investigate' && alertTimer <= 0) {
+            aiState = en.patrolPoints?.length ? 'patrol' : 'return';
+          }
+
+          const aggro = aiState === 'chase';
+          if (aggro || aiState === 'investigate') {
+            closestThreatDist = Math.min(closestThreatDist, distToPlayer);
+          }
+
           let ex = en.x;
           let ey = en.y;
           let cooldown = Math.max(0, en.attackCooldown - dt);
           const hitFlash = Math.max(0, en.hitFlash - dt * 5);
 
-          if (aggro) {
-            const spd = en.speed * (dayInfo.isNight ? 1.12 : 1.0);
+          if (aiState === 'chase' && distToPlayer > 8) {
+            const spd = en.speed * (dayInfo.isNight ? 1.14 : 1.0);
             const ux = (px - en.x) / distToPlayer;
             const uy = (py - en.y) / distToPlayer;
             const candEx = ex + ux * spd * dt;
@@ -378,11 +545,32 @@ export default function App() {
             if (!checkPlayerCollision(ex, candEy, prev, 14)) ey = candEy;
 
             if (distToPlayer < 36 && cooldown <= 0) {
-              const dmg = Math.round(en.damage * diffMult * armorMitigation);
+              const dmg = Math.round(en.damage * diffMult * progMult * armorMitigation);
               health = Math.max(0, health - dmg);
               hurtFlash = 1;
-              cooldown = 1.25;
+              cooldown = 1.2;
               soundEngine.play('hit');
+            }
+          } else if (aiState === 'investigate' && targetX !== undefined && targetY !== undefined) {
+            const dNoise = Math.hypot(targetX - ex, targetY - ey);
+            if (dNoise > 18) {
+              const spd = en.speed * 0.72;
+              const candEx = ex + ((targetX - ex) / dNoise) * spd * dt;
+              const candEy = ey + ((targetY - ey) / dNoise) * spd * dt;
+              if (!checkPlayerCollision(candEx, ey, prev, 14)) ex = candEx;
+              if (!checkPlayerCollision(ex, candEy, prev, 14)) ey = candEy;
+            }
+          } else if (aiState === 'patrol' && en.patrolPoints && en.patrolPoints.length > 0) {
+            const wp = en.patrolPoints[patrolIndex % en.patrolPoints.length];
+            const dWp = Math.hypot(wp[0] - ex, wp[1] - ey);
+            if (dWp < 18) {
+              patrolIndex = (patrolIndex + 1) % en.patrolPoints.length;
+            } else {
+              const spd = en.speed * 0.52;
+              const candEx = ex + ((wp[0] - ex) / dWp) * spd * dt;
+              const candEy = ey + ((wp[1] - ey) / dWp) * spd * dt;
+              if (!checkPlayerCollision(candEx, ey, prev, 14)) ex = candEx;
+              if (!checkPlayerCollision(ex, candEy, prev, 14)) ey = candEy;
             }
           } else if (Math.hypot(en.homeX - ex, en.homeY - ey) > 16) {
             const dh = Math.hypot(en.homeX - ex, en.homeY - ey);
@@ -390,15 +578,58 @@ export default function App() {
             ey += ((en.homeY - ey) / dh) * 45 * dt;
           }
 
-          return { ...en, x: ex, y: ey, aggro, attackCooldown: cooldown, hitFlash };
+          return {
+            ...en,
+            x: ex,
+            y: ey,
+            aggro,
+            attackCooldown: cooldown,
+            hitFlash,
+            aiState,
+            patrolIndex,
+            targetX,
+            targetY,
+            alertTimer,
+          };
         });
 
+        // Atmospheric horror mood, tension & ambient cues
+        const threatTension =
+          closestThreatDist < 360 ? Math.max(0, 1 - closestThreatDist / 360) : 0;
+        const nightTension = dayInfo.isNight ? 0.22 : 0;
+        const tensionLevel = Math.min(1, Math.max(threatTension, nightTension));
+
+        soundEngine.setAmbientMood(
+          region === 'sunken_vault'
+            ? 'underground'
+            : dayInfo.isNight || tensionLevel > 0.35 || region === 'shadow_hollow'
+            ? 'tense'
+            : 'calm'
+        );
+
+        if ((tensionLevel > 0.55 || health < 30) && nowSec - lastHorrorCueRef.current.heartbeat > 2.4) {
+          lastHorrorCueRef.current.heartbeat = nowSec;
+          soundEngine.play('heartbeat');
+        }
+        if (
+          (dayInfo.isNight || region === 'shadow_hollow' || region === 'sunken_vault') &&
+          nowSec - lastHorrorCueRef.current.ambientCue > 22
+        ) {
+          lastHorrorCueRef.current.ambientCue = nowSec;
+          soundEngine.play(region === 'sunken_vault' ? 'whisper' : Math.random() < 0.5 ? 'howl' : 'whisper');
+        }
+
         const swingTimer = Math.max(0, prev.player.swingTimer - dt * 3.5);
+        const scoutTimer = Math.max(0, (prev.scoutTimer || 0) - dt);
 
         next = {
           ...prev,
           day,
           timeOfDay,
+          weather,
+          weatherTimer,
+          tensionLevel,
+          scoutTimer,
           discoveredZones,
           meters: { health, hunger, thirst, energy },
           player: {
@@ -427,15 +658,16 @@ export default function App() {
     return () => cancelAnimationFrame(animId);
   }, [screen, overlay, settings.difficulty]);
 
-  // Check defeat condition
+  // Check defeat condition (Storage Barn lowers resource loss from 30% to 10%)
   useEffect(() => {
     if (screen === 'gameplay' && gameState.meters.health <= 0) {
-      // Drop 30% of loose carried raw resources; preserve tools, structures, skills, clues
+      const hasStorage = gameState.structures.some((s) => s.type === 'storage');
+      const lossRatio = hasStorage ? 0.1 : 0.3;
       const inv = { ...gameState.inventory };
       const lostLines: string[] = [];
       (['wood', 'stone', 'metal', 'berries'] as ItemId[]).forEach((id) => {
         const have = inv[id] || 0;
-        const drop = Math.floor(have * 0.3);
+        const drop = Math.floor(have * lossRatio);
         if (drop > 0) {
           inv[id] = have - drop;
           lostLines.push(`${drop} ${ITEMS[id].name}`);
@@ -443,7 +675,9 @@ export default function App() {
       });
       setLostSummary(
         lostLines.length > 0
-          ? `Dropped ${lostLines.join(', ')} while retreating to base.`
+          ? hasStorage
+            ? `Storage Barn protected most supplies (10% dropped): ${lostLines.join(', ')}.`
+            : `Dropped ${lostLines.join(', ')} while retreating to base.`
           : 'You kept your gear intact while retreating to shelter.'
       );
       setGameState((prev) => ({ ...prev, inventory: inv }));
@@ -451,7 +685,7 @@ export default function App() {
       setBuildModeStructure(null);
       setScreen('defeat_recovery');
     }
-  }, [screen, gameState.meters.health, gameState.inventory]);
+  }, [screen, gameState.meters.health, gameState.inventory, gameState.structures]);
 
   const nearestTarget = useMemo(() => findNearestInteraction(gameState), [gameState]);
 
@@ -467,6 +701,17 @@ export default function App() {
     setHasUnsavedChanges(true);
 
     if (target.kind === 'node') {
+      if (target.id === 'stream_water') {
+        soundEngine.play('drink');
+        spawnBurst(target.x, target.y, '#64B5F6', 10);
+        spawnFloat(gs.player.x, gs.player.y, '+35 Thirst', '#64B5F6');
+        setGameState((prev) => ({
+          ...prev,
+          meters: { ...prev.meters, thirst: Math.min(100, prev.meters.thirst + 35) },
+        }));
+        return;
+      }
+
       const node = gs.nodes.find((n) => n.id === target.id);
       if (!node) return;
 
@@ -481,21 +726,240 @@ export default function App() {
         return;
       }
 
+      if (node.type === 'tide_pool') {
+        soundEngine.play('drink');
+        spawnBurst(node.x, node.y, '#4DD0E1', 10);
+        spawnFloat(gs.player.x, gs.player.y, '+18 Thirst · +1 Herbs', '#4DD0E1');
+        setGameState((prev) => {
+          const inv = { ...prev.inventory, plants: (prev.inventory.plants || 0) + 1 };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 45, hitShake: 1 } : n
+          );
+          const res = grantXp(
+            {
+              ...prev,
+              inventory: inv,
+              nodes,
+              meters: { ...prev.meters, thirst: Math.min(100, prev.meters.thirst + 18) },
+            },
+            8
+          );
+          return res.state;
+        });
+        return;
+      }
+
+      if (node.type === 'supply_crate') {
+        soundEngine.play('pickup');
+        spawnBurst(node.x, node.y, '#F5B82E', 14);
+        spawnFloat(node.x, node.y, '+3 Wood · +2 Ore · +2 Berries · +Seed', '#F5B82E');
+        setGameState((prev) => {
+          const inv = {
+            ...prev.inventory,
+            wood: (prev.inventory.wood || 0) + 3,
+            metal: (prev.inventory.metal || 0) + 2,
+            berries: (prev.inventory.berries || 0) + 2,
+            carrot_seed: (prev.inventory.carrot_seed || 0) + 1,
+          };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 0 } : n
+          );
+          const res = grantXp({ ...prev, inventory: inv, nodes }, 20);
+          if (res.leveledUpTo) {
+            setMilestone({
+              title: `Level ${res.leveledUpTo} Reached!`,
+              subtitle: 'You earned +1 Skill Point. Tap your portrait to upgrade skills.',
+              kind: 'level',
+            });
+          }
+          return res.state;
+        });
+        return;
+      }
+
+      if (node.type === 'cavern_entrance') {
+        const currentReg = gs.activeRegion || 'main';
+        vaultEntryRegionRef.current = currentReg;
+        soundEngine.play('whisper');
+        setGameState((prev) => {
+          const zones = !prev.discoveredZones.includes('Sunken Vault Caverns')
+            ? [...prev.discoveredZones, 'Sunken Vault Caverns']
+            : prev.discoveredZones;
+          const res = grantXp(
+            {
+              ...prev,
+              activeRegion: 'sunken_vault',
+              sunkenVaultUnlocked: true,
+              discoveredZones: zones,
+              player: { ...prev.player, x: 430, y: 650, facingX: 1, facingY: 0 },
+            },
+            prev.sunkenVaultUnlocked ? 5 : 40
+          );
+          return persistSave(res.state, true);
+        });
+        spawnFloat(430, 650, 'Entered Sunken Vault', '#4DD0E1');
+        return;
+      }
+
+      if (node.type === 'cavern_exit') {
+        const exitReg = vaultEntryRegionRef.current === 'ashpeak_isle' ? 'ashpeak_isle' : 'main';
+        const rx = exitReg === 'ashpeak_isle' ? 1465 : 1445;
+        const ry = exitReg === 'ashpeak_isle' ? 920 : 595;
+        soundEngine.play('pickup');
+        setGameState((prev) =>
+          persistSave(
+            {
+              ...prev,
+              activeRegion: exitReg,
+              player: { ...prev.player, x: rx, y: ry, facingX: 0, facingY: 1 },
+            },
+            true
+          )
+        );
+        spawnFloat(rx, ry, 'Returned to Surface', '#F5B82E');
+        return;
+      }
+
+      if (node.type === 'lantern_shrine') {
+        soundEngine.play('eat');
+        spawnBurst(node.x, node.y, '#FFB300', 12);
+        spawnFloat(node.x, node.y, '+24 Energy · +12 HP · Warmth', '#FFE082');
+        setGameState((prev) => ({
+          ...prev,
+          tensionLevel: 0,
+          meters: {
+            ...prev.meters,
+            energy: Math.min(100, prev.meters.energy + 24),
+            health: Math.min(100, prev.meters.health + 12),
+          },
+        }));
+        return;
+      }
+
+      if (node.type === 'ancient_chest') {
+        soundEngine.play('milestone');
+        spawnBurst(node.x, node.y, '#F5B82E', 16);
+        spawnFloat(node.x, node.y, '+2 Obsidian · +3 Metal · +Bandage', '#F5B82E');
+        setGameState((prev) => {
+          const inv = {
+            ...prev.inventory,
+            obsidian: (prev.inventory.obsidian || 0) + 2,
+            metal: (prev.inventory.metal || 0) + 3,
+            bandage: (prev.inventory.bandage || 0) + 1,
+          };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 160 } : n
+          );
+          const res = grantXp({ ...prev, inventory: inv, nodes }, 35);
+          return res.state;
+        });
+        return;
+      }
+
+      if (node.type === 'abandoned_camp') {
+        soundEngine.play('pickup');
+        spawnBurst(node.x, node.y, '#BC8F5F', 10);
+        spawnFloat(node.x, node.y, '+3 Wood · +2 Herbs · +Bandage', '#FFE082');
+        setGameState((prev) => {
+          const inv = {
+            ...prev.inventory,
+            wood: (prev.inventory.wood || 0) + 3,
+            plants: (prev.inventory.plants || 0) + 2,
+            bandage: (prev.inventory.bandage || 0) + 1,
+          };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 120 } : n
+          );
+          const res = grantXp({ ...prev, inventory: inv, nodes }, 24);
+          return res.state;
+        });
+        return;
+      }
+
+      if (node.type === 'swamp_pool') {
+        soundEngine.play('drink');
+        spawnBurst(node.x, node.y, '#81C784', 8);
+        spawnFloat(node.x, node.y, '+2 Wild Herbs · +12 Energy', '#81C784');
+        setGameState((prev) => {
+          const inv = { ...prev.inventory, plants: (prev.inventory.plants || 0) + 2 };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 60 } : n
+          );
+          const res = grantXp(
+            {
+              ...prev,
+              inventory: inv,
+              nodes,
+              meters: { ...prev.meters, energy: Math.min(100, prev.meters.energy + 12) },
+            },
+            10
+          );
+          return res.state;
+        });
+        return;
+      }
+
+      if (node.type === 'lava_vent') {
+        soundEngine.play('mine');
+        spawnBurst(node.x, node.y, '#FF7043', 12);
+        spawnFloat(node.x, node.y, '+1 Obsidian · +1 Metal Ore', '#FF8A65');
+        setGameState((prev) => {
+          const inv = {
+            ...prev.inventory,
+            obsidian: (prev.inventory.obsidian || 0) + 1,
+            metal: (prev.inventory.metal || 0) + 1,
+          };
+          const nodes = prev.nodes.map((n) =>
+            n.id === node.id ? { ...n, hp: 0, respawnTimer: 75 } : n
+          );
+          const res = grantXp({ ...prev, inventory: inv, nodes }, 20);
+          return res.state;
+        });
+        return;
+      }
+
       if (node.type === 'shore_dock') {
         if ((gs.inventory.boat_kit || 0) > 0 && !gs.boatBuilt) {
           soundEngine.play('milestone');
           setGameState((prev) => {
             const inv = { ...prev.inventory, boat_kit: Math.max(0, (prev.inventory.boat_kit || 0) - 1) };
-            const res = grantXp({ ...prev, inventory: inv, boatBuilt: true, mistReefUnlocked: true }, 80);
-            return res.state;
+            const res = grantXp(
+              {
+                ...prev,
+                inventory: inv,
+                boatBuilt: true,
+                mistReefUnlocked: true,
+                shadowHollowUnlocked: true,
+                ashpeakUnlocked: true,
+              },
+              80
+            );
+            return persistSave(res.state, true);
           });
           setMilestone({
-            title: 'Mist Reef Unlocked!',
-            subtitle: 'Your Outrigger Boat is moored at the dock and ready for outer island voyages.',
+            title: 'Archipelago Voyages Unlocked!',
+            subtitle: 'Mist Reef, Shadow Hollow, and Ashpeak Isle are now charted from the dock.',
             kind: 'island',
           });
+        }
+        setOverlay('voyage');
+        return;
+      }
+
+      if (node.type === 'mist_obelisk') {
+        const clueObj = gs.clues.find((c) => c.id === node.clueId);
+        if (clueObj && !clueObj.discovered) {
+          soundEngine.play('milestone');
+          spawnBurst(node.x, node.y, '#4DD0E1', 16);
+          setGameState((prev) => {
+            const clues = prev.clues.map((c) => (c.id === node.clueId ? { ...c, discovered: true } : c));
+            const res = grantXp({ ...prev, clues }, 60);
+            return res.state;
+          });
+          setMilestone(buildDiscoveryMilestone(clueObj.title));
         } else {
-          setOverlay('map');
+          soundEngine.play('tap');
+          spawnFloat(node.x, node.y - 16, 'Beacon Log Recorded', '#4DD0E1');
         }
         return;
       }
@@ -534,26 +998,74 @@ export default function App() {
         return;
       }
 
-      // Resource node gathering (Trees, Rocks, Metal, Bushes, Herbs)
+      // Resource node gathering (Trees, Driftwood, Rocks, Metal, Obsidian, Reef Crystal, Bushes, Herbs)
       const tool = ITEMS[gs.player.equippedTool];
       const gatherBonus = 1 + (gs.skills.gathering - 1) * 0.25;
-      const isTree = node.type === 'oak_tree' || node.type === 'pine_tree';
-      const isRock = node.type === 'stone_rock' || node.type === 'metal_vein';
+      const isTree = node.type === 'oak_tree' || node.type === 'pine_tree' || node.type === 'driftwood';
+      const isRock =
+        node.type === 'stone_rock' ||
+        node.type === 'metal_vein' ||
+        node.type === 'reef_crystal' ||
+        node.type === 'obsidian_vein';
       const power = isTree
         ? (tool.toolPower?.chop || 14) * gatherBonus
         : isRock
         ? (tool.toolPower?.mine || 10) * gatherBonus
         : 20;
 
+      if (isTree || isRock) {
+        lastNoiseRef.current = { x: node.x, y: node.y, radius: 310, time: performance.now() / 1000 };
+      }
+
       soundEngine.play(isTree ? 'chop' : isRock ? 'mine' : 'pickup');
-      spawnBurst(node.x, node.y, isTree ? '#A05A2C' : isRock ? '#B0BEC5' : '#66BB6A', 7);
+      spawnBurst(
+        node.x,
+        node.y,
+        node.type === 'obsidian_vein'
+          ? '#7C4DFF'
+          : node.type === 'reef_crystal'
+          ? '#4DD0E1'
+          : isTree
+          ? '#A05A2C'
+          : isRock
+          ? '#B0BEC5'
+          : '#66BB6A',
+        7
+      );
 
       const newHp = node.hp - power;
       const felled = newHp <= 0;
       let yieldId: ItemId = 'wood';
       let yieldQty = isTree ? (felled ? 4 : 1) : isRock ? (felled ? 3 : 1) : 2;
+      let bonusId: ItemId | null = null;
+      let bonusQty = 0;
+
+      if (node.type === 'driftwood') {
+        yieldId = 'wood';
+        yieldQty = felled ? 3 : 1;
+        if (felled) {
+          bonusId = 'plants';
+          bonusQty = 1;
+        }
+      }
       if (node.type === 'stone_rock') yieldId = 'stone';
       if (node.type === 'metal_vein') yieldId = 'metal';
+      if (node.type === 'obsidian_vein') {
+        yieldId = 'obsidian';
+        yieldQty = felled ? 2 : 1;
+        if (felled) {
+          bonusId = 'stone';
+          bonusQty = 2;
+        }
+      }
+      if (node.type === 'reef_crystal') {
+        yieldId = 'metal';
+        yieldQty = felled ? 3 : 1;
+        if (felled) {
+          bonusId = 'stone';
+          bonusQty = 2;
+        }
+      }
       if (node.type === 'berry_bush') {
         yieldId = 'berries';
         yieldQty = 3;
@@ -563,20 +1075,34 @@ export default function App() {
         yieldQty = 2;
       }
 
-      spawnFloat(node.x, node.y, `+${yieldQty} ${ITEMS[yieldId].name}`, '#F5B82E');
+      const floatMsg = bonusId
+        ? `+${yieldQty} ${ITEMS[yieldId].name} · +${bonusQty} ${ITEMS[bonusId].name}`
+        : `+${yieldQty} ${ITEMS[yieldId].name}`;
+      spawnFloat(node.x, node.y, floatMsg, '#F5B82E');
 
       setGameState((prev) => {
         const inv = { ...prev.inventory, [yieldId]: (prev.inventory[yieldId] || 0) + yieldQty };
+        if (bonusId && bonusQty > 0) {
+          inv[bonusId] = (inv[bonusId] || 0) + bonusQty;
+        }
         const nodes = prev.nodes.map((n) =>
           n.id === node.id
             ? {
                 ...n,
                 hp: Math.max(0, newHp),
-                respawnTimer: felled ? 55 : 0,
+                respawnTimer: felled ? (node.type === 'driftwood' ? 75 : 55) : 0,
                 hitShake: 1,
               }
             : n
         );
+        const xpGain =
+          node.type === 'obsidian_vein' && felled
+            ? 28
+            : node.type === 'reef_crystal' && felled
+            ? 24
+            : felled
+            ? 14
+            : 4;
         const res = grantXp(
           {
             ...prev,
@@ -585,7 +1111,7 @@ export default function App() {
             meters: { ...prev.meters, energy: Math.max(0, prev.meters.energy - 1.5) },
             player: { ...prev.player, swingTimer: 1 },
           },
-          felled ? 14 : 4
+          xpGain
         );
         if (res.leveledUpTo) {
           setMilestone({
@@ -618,7 +1144,9 @@ export default function App() {
         setGameState((prev) => {
           const inv = { ...prev.inventory, [treatId]: prev.inventory[treatId] - 1 };
           const animals = prev.animals.map((a) =>
-            a.id === animal.id ? { ...a, tamed: true, happy: true, hunger: 100 } : a
+            a.id === animal.id
+              ? { ...a, tamed: true, region: 'main' as const, x: 1560, y: 1190, happy: true, hunger: 100 }
+              : a
           );
           const res = grantXp(
             {
@@ -637,15 +1165,17 @@ export default function App() {
     } else if (target.kind === 'structure') {
       const st = gs.structures.find((s) => s.id === target.id);
       if (!st) return;
-      if (st.type === 'campfire' || st.type === 'house') {
+      if (st.type === 'house') {
+        soundEngine.play('tap');
+        setOverlay('shelter');
+      } else if (st.type === 'campfire') {
         soundEngine.play('eat');
-        spawnFloat(gs.player.x, gs.player.y, 'Rested! +Energy +HP', '#88D982');
+        spawnFloat(gs.player.x, gs.player.y, 'Rested! +Energy', '#88D982');
         setGameState((prev) => ({
           ...prev,
           meters: {
             ...prev.meters,
             energy: Math.min(100, prev.meters.energy + 35),
-            health: st.type === 'house' ? Math.min(100, prev.meters.health + 25) : prev.meters.health,
           },
         }));
       } else if (st.type === 'workshop') {
@@ -654,31 +1184,55 @@ export default function App() {
         setOverlay('inventory');
       } else if (st.type === 'farm') {
         setOverlay('farming');
-      } else {
-        setOverlay('map');
+      } else if (st.type === 'watchtower') {
+        soundEngine.play('milestone');
+        spawnBurst(st.x, st.y, '#F5B82E', 12);
+        spawnFloat(st.x, st.y - 20, 'Scouting Perimeter (30s)!', '#F5B82E');
+        setGameState((prev) => ({
+          ...prev,
+          scoutTimer: 30,
+        }));
+      } else if (st.type === 'wall') {
+        if (st.hp < st.maxHp && (gs.inventory.wood || 0) >= 2) {
+          soundEngine.play('build');
+          spawnFloat(st.x, st.y - 16, 'Timber Wall Repaired!', '#88D982');
+          setGameState((prev) => ({
+            ...prev,
+            inventory: { ...prev.inventory, wood: prev.inventory.wood - 2 },
+            structures: prev.structures.map((item) =>
+              item.id === st.id ? { ...item, hp: item.maxHp } : item
+            ),
+          }));
+        } else {
+          soundEngine.play('tap');
+          spawnFloat(st.x, st.y - 16, 'Timber Wall Strong', '#88D982');
+        }
       }
     }
-  }, [spawnBurst, spawnFloat]);
+  }, [persistSave, spawnBurst, spawnFloat]);
 
   // Handle Combat Attack
   const handleAttack = useCallback(() => {
     soundEngine.unlockAndStartAmbient();
     const gs = stateRef.current;
+    const region = gs.activeRegion || 'main';
     soundEngine.play('slash');
     setHasUnsavedChanges(true);
+    lastNoiseRef.current = { x: gs.player.x, y: gs.player.y, radius: 340, time: performance.now() / 1000 };
 
     const tool = ITEMS[gs.player.equippedTool];
     const baseDmg = tool.toolPower?.attack || 14;
     const combatMult = 1 + (gs.skills.combat - 1) * 0.25;
     const dmg = Math.round(baseDmg * combatMult);
 
-    const { isNight } = getDayNightInfo(gs.timeOfDay);
+    const { isNight } = getEffectiveDarkness(gs.timeOfDay, region, gs.weather || 'clear');
     const hitEnemies = gs.enemies.filter(
       (en) =>
+        (en.region || 'main') === region &&
         en.hp > 0 &&
         en.respawnTimer <= 0 &&
         (!en.nightOnly || isNight) &&
-        Math.hypot(en.x - gs.player.x, en.y - gs.player.y) <= 78
+        Math.hypot(en.x - gs.player.x, en.y - gs.player.y) <= 84
     );
 
     if (hitEnemies.length === 0) {
@@ -700,18 +1254,27 @@ export default function App() {
       if (nextHp <= 0) {
         defeatedCount += 1;
         lootDrops.plants = (lootDrops.plants || 0) + 1;
-        if (en.species === 'goblin' || en.species === 'shadow_beast') {
+        if (en.species === 'goblin' || en.species === 'shadow_beast' || en.species.startsWith('bandit')) {
           lootDrops.metal = (lootDrops.metal || 0) + 1;
         }
-        return { ...en, hp: 0, respawnTimer: 75, aggro: false, hitFlash: 1 };
+        if (en.species === 'bandit_brute' || en.isLeader) {
+          lootDrops.bandage = (lootDrops.bandage || 0) + 1;
+        }
+        if (en.species === 'bandit' || en.species === 'bandit_scout') {
+          lootDrops.berries = (lootDrops.berries || 0) + 1;
+        }
+        return { ...en, hp: 0, respawnTimer: 75, aggro: false, aiState: 'guard' as const, hitFlash: 1 };
       }
-      // Knockback
+      // Knockback & aggro alert
       const d = Math.max(1, Math.hypot(en.x - gs.player.x, en.y - gs.player.y));
       return {
         ...en,
         hp: nextHp,
         x: en.x + ((en.x - gs.player.x) / d) * 20,
         y: en.y + ((en.y - gs.player.y) / d) * 20,
+        aggro: true,
+        aiState: 'chase' as const,
+        alertTimer: 6,
         hitFlash: 1,
       };
     });
@@ -766,9 +1329,14 @@ export default function App() {
   const handleUseOrEat = (id: ItemId) => {
     const def = ITEMS[id];
     if (!def.edible || (gameState.inventory[id] || 0) <= 0) return;
-    soundEngine.play('eat');
+    soundEngine.play(id === 'bandage' ? 'pickup' : 'eat');
     setHasUnsavedChanges(true);
-    spawnFloat(gameState.player.x, gameState.player.y, `Ate ${def.name}`, '#88D982');
+    spawnFloat(
+      gameState.player.x,
+      gameState.player.y,
+      id === 'bandage' ? 'Applied Bandage (+42 HP)' : `Ate ${def.name}`,
+      '#88D982'
+    );
     setGameState((prev) => ({
       ...prev,
       inventory: { ...prev.inventory, [id]: prev.inventory[id] - 1 },
@@ -1010,16 +1578,97 @@ export default function App() {
     }));
   };
 
+  actionHandlersRef.current = {
+    interact: handleInteract,
+    attack: handleAttack,
+    selectHotbar: handleSelectHotbar,
+  };
+
+  const handleVoyage = (destination: RegionId) => {
+    soundEngine.unlockAndStartAmbient();
+    soundEngine.play('milestone');
+    const meta = REGION_META[destination];
+    setGameState((prev) => {
+      const zoneName = getDiscoveredZoneAt(meta.spawnX, meta.spawnY, destination);
+      const zones =
+        zoneName && !prev.discoveredZones.includes(zoneName)
+          ? [...prev.discoveredZones, zoneName]
+          : prev.discoveredZones;
+      const next: GameState = {
+        ...prev,
+        activeRegion: destination,
+        discoveredZones: zones,
+        player: {
+          ...prev.player,
+          x: meta.spawnX,
+          y: meta.spawnY,
+          facingX: destination === 'main' ? 0 : 1,
+          facingY: destination === 'main' ? -1 : 0,
+        },
+      };
+      return persistSave(next, true);
+    });
+    setOverlay(null);
+    spawnFloat(meta.spawnX, meta.spawnY, `Arrived at ${meta.name}!`, '#F5B82E');
+  };
+
+  const handleShelterRest = (mode: 'quick' | 'dawn') => {
+    soundEngine.unlockAndStartAmbient();
+    if (mode === 'quick') {
+      soundEngine.play('eat');
+      spawnFloat(gameState.player.x, gameState.player.y, 'Rested! +45 Energy · +35 HP', '#88D982');
+      setGameState((prev) => ({
+        ...prev,
+        meters: {
+          ...prev.meters,
+          energy: Math.min(100, prev.meters.energy + 45),
+          health: Math.min(100, prev.meters.health + 35),
+        },
+      }));
+    } else {
+      soundEngine.play('milestone');
+      spawnFloat(gameState.player.x, gameState.player.y, 'Slept Until Dawn!', '#F5B82E');
+      setGameState((prev) => {
+        const nextDay = prev.timeOfDay > 0.14 ? prev.day + 1 : prev.day;
+        return persistSave(
+          {
+            ...prev,
+            day: nextDay,
+            timeOfDay: 0.05,
+            meters: {
+              health: 100,
+              energy: 100,
+              hunger: Math.max(20, prev.meters.hunger - 12),
+              thirst: Math.max(20, prev.meters.thirst - 14),
+            },
+          },
+          true
+        );
+      });
+    }
+    setOverlay(null);
+  };
+
   const handleLaunchBoat = () => {
     soundEngine.play('milestone');
     setGameState((prev) => {
       const hasKit = (prev.inventory.boat_kit || 0) > 0;
       const inv = hasKit ? { ...prev.inventory, boat_kit: prev.inventory.boat_kit - 1 } : prev.inventory;
-      return persistSave({ ...prev, inventory: inv, boatBuilt: true, mistReefUnlocked: true }, true);
+      return persistSave(
+        {
+          ...prev,
+          inventory: inv,
+          boatBuilt: true,
+          mistReefUnlocked: true,
+          shadowHollowUnlocked: true,
+          ashpeakUnlocked: true,
+        },
+        true
+      );
     });
     setMilestone({
-      title: 'Mist Reef Unlocked!',
-      subtitle: 'Your Outrigger Boat is ready at the Southern Dock for your next voyage.',
+      title: 'Archipelago Voyages Unlocked!',
+      subtitle: 'Mist Reef, Shadow Hollow, and Ashpeak Isle are ready at your dock.',
       kind: 'island',
     });
   };
@@ -1029,11 +1678,12 @@ export default function App() {
     const house = gameState.structures.find((s) => s.type === 'house');
     const nextState: GameState = {
       ...gameState,
+      activeRegion: 'main',
       meters: { health: 80, hunger: 65, thirst: 65, energy: 90 },
       player: {
         ...gameState.player,
-        x: house ? house.x : 1090,
-        y: house ? house.y + 68 : 920,
+        x: house ? house.x : 1490,
+        y: house ? house.y + 68 : 1190,
         hurtFlash: 0,
       },
     };
@@ -1144,9 +1794,29 @@ export default function App() {
             nearestTarget={nearestTarget}
             particles={particles}
             floatingTexts={floatingTexts}
-            onCanvasTapWorld={() => {
+            graphicsQuality={resolvedQuality}
+            onCanvasTapWorld={(worldX, worldY) => {
               soundEngine.unlockAndStartAmbient();
-              if (nearestTarget) handleInteract();
+              const region = gameState.activeRegion || 'main';
+              const { isNight } = getEffectiveDarkness(gameState.timeOfDay, region, gameState.weather || 'clear');
+              const tappedEnemy = gameState.enemies.find(
+                (en) =>
+                  (en.region || 'main') === region &&
+                  en.hp > 0 &&
+                  en.respawnTimer <= 0 &&
+                  (!en.nightOnly || isNight) &&
+                  Math.hypot(en.x - worldX, en.y - worldY) < 42 &&
+                  Math.hypot(en.x - gameState.player.x, en.y - gameState.player.y) <= 95
+              );
+              if (tappedEnemy) {
+                handleAttack();
+                return;
+              }
+              if (nearestTarget && Math.hypot(nearestTarget.x - worldX, nearestTarget.y - worldY) < 95) {
+                handleInteract();
+              } else if (nearestTarget && Math.hypot(gameState.player.x - worldX, gameState.player.y - worldY) < 75) {
+                handleInteract();
+              }
             }}
           />
 
@@ -1213,6 +1883,7 @@ export default function App() {
               gameState={gameState}
               onClose={() => setOverlay(null)}
               onLaunchBoat={handleLaunchBoat}
+              onVoyage={handleVoyage}
             />
           )}
 
@@ -1226,6 +1897,23 @@ export default function App() {
 
           {overlay === 'missions' && (
             <MissionsModal gameState={gameState} onClose={() => setOverlay(null)} />
+          )}
+
+          {overlay === 'shelter' && (
+            <ShelterRestModal
+              gameState={gameState}
+              onClose={() => setOverlay(null)}
+              onRest={handleShelterRest}
+            />
+          )}
+
+          {overlay === 'voyage' && (
+            <VoyageModal
+              gameState={gameState}
+              onClose={() => setOverlay(null)}
+              onLaunchBoat={handleLaunchBoat}
+              onVoyage={handleVoyage}
+            />
           )}
 
           {overlay === 'pause_settings' && (

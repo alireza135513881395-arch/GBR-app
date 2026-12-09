@@ -1,36 +1,42 @@
 import React, { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Backpack,
   BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  Cloud,
+  CloudRain,
   Compass,
-  Hammer,
-  Heart,
   Droplets,
   Flame,
+  Hammer,
   Hand,
+  Heart,
   Map as MapIcon,
+  Moon,
   Pause,
+  Radar,
   Save,
-  Settings,
   Sprout,
   Sun,
-  Moon,
   Swords,
-  CheckCircle2,
-  X,
   Utensils,
+  X,
   Zap,
 } from 'lucide-react';
-import { ITEMS, STRUCTURES } from '../data/gameData';
+import { ITEMS, REGION_META, STRUCTURES } from '../data/gameData';
 import {
   GameSettings,
   GameState,
   InteractionTarget,
-  ItemId,
   OverlayId,
   StructureType,
 } from '../types/game';
-import { canPlaceStructure, getDayNightInfo } from '../utils/gameSimulation';
+import { canPlaceStructure, getEffectiveDarkness } from '../utils/gameSimulation';
 import { ItemIcon, StructureIcon } from './GameIcons';
 
 interface HUDProps {
@@ -68,9 +74,18 @@ export const HUD: React.FC<HUDProps> = ({
   onCancelBuild,
   onToggleDayNightPreview,
 }) => {
-  const { meters, player, inventory, day, timeOfDay } = gameState;
-  const dayInfo = getDayNightInfo(timeOfDay);
-  const foodTotal = (inventory.berries || 0) + (inventory.carrots || 0) + (inventory.stew || 0) + (inventory.egg || 0);
+  const { meters, player, inventory, day, timeOfDay, activeRegion, scoutTimer, clues } = gameState;
+  const region = activeRegion || 'main';
+  const weather = gameState.weather || 'clear';
+  const dayInfo = getEffectiveDarkness(timeOfDay, region, weather);
+  const foodTotal =
+    (inventory.berries || 0) +
+    (inventory.carrots || 0) +
+    (inventory.stew || 0) +
+    (inventory.egg || 0);
+  const hasUndiscoveredClues = clues.some((c) => !c.discovered);
+  const regionLabel = REGION_META[region].name;
+  const tensionLevel = gameState.tensionLevel || 0;
 
   // Virtual Joystick state
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
@@ -119,10 +134,10 @@ export const HUD: React.FC<HUDProps> = ({
     return (
       <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between safe-hud">
         <header className="pointer-events-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-dark-surface/90 border-2 border-wood-border shadow-lg">
+          <div className="inline-flex items-center gap-2.5 px-3.5 py-2 rounded-xl bg-hud-scrim/90 border-2 border-wood-border shadow-lg">
             <Hammer className="w-5 h-5 text-gold shrink-0" />
             <div>
-              <h2 className="font-headline text-xl leading-tight text-dark-on-surface">Build Mode</h2>
+              <h2 className="font-headline text-xl leading-tight text-on-hud-scrim">Build Mode</h2>
               <p className="text-xs text-dark-primary">
                 Tap world ground or move to position • {check.reason}
               </p>
@@ -132,7 +147,7 @@ export const HUD: React.FC<HUDProps> = ({
           <button
             type="button"
             onClick={onCancelBuild}
-            className="inline-flex items-center gap-1.5 px-4 min-h-11 rounded-xl bg-light-error text-light-on-error border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5 transition-transform"
+            className="inline-flex items-center gap-1.5 px-4 min-h-11 rounded-xl bg-light-error text-light-on-error border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5 active:border-b-2 transition-transform duration-75"
           >
             <X className="w-4 h-4" />
             <span className="font-label text-sm whitespace-nowrap">Cancel</span>
@@ -177,7 +192,7 @@ export const HUD: React.FC<HUDProps> = ({
             onClick={onConfirmBuild}
             className={`inline-flex items-center justify-center gap-2 px-5 min-h-12 rounded-xl border-2 border-wood-border border-b-4 shadow-xl transition-transform ${
               check.valid
-                ? 'bg-light-primary-container text-light-on-primary active:translate-y-0.5'
+                ? 'bg-light-primary-container text-light-on-primary active:translate-y-0.5 active:border-b-2'
                 : 'bg-dark-surface-container-high text-dark-on-surface-variant opacity-60 cursor-not-allowed'
             }`}
           >
@@ -193,46 +208,66 @@ export const HUD: React.FC<HUDProps> = ({
     ? 'bg-black border-2 border-white'
     : 'bg-dark-surface-container-lowest border border-wood-border';
 
-  const joySize = settings.largeControls ? 'w-32 h-32 sm:w-36 sm:h-36' : 'w-28 h-28 sm:w-32 sm:h-32';
-  const interactSize = settings.largeControls ? 'w-20 h-20 sm:w-24 sm:h-24' : 'w-18 h-18 sm:w-20 sm:h-20';
-  const attackSize = settings.largeControls ? 'w-16 h-16 sm:w-20 sm:h-20' : 'w-14 h-14 sm:w-16 sm:h-16';
+  const joySize = settings.largeControls ? 'w-34 h-34 sm:w-40 sm:h-40' : 'w-28 h-28 sm:w-34 sm:h-34';
+  const interactSize = settings.largeControls ? 'w-18 h-18 sm:w-20 sm:h-20' : 'w-16 h-16 sm:w-18 sm:h-18';
+  const secondaryActionSize = settings.largeControls ? 'w-14 h-14 sm:w-16 sm:h-16' : 'w-12 h-12 sm:w-14 sm:h-14';
 
   return (
     <div className="pointer-events-none absolute inset-0 z-20 flex flex-col justify-between safe-hud">
+      {/* Subtle Stitch top-and-bottom edge scrims for guaranteed HUD legibility */}
+      <div
+        className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-hud-scrim/55 to-transparent pointer-events-none -z-10"
+        aria-hidden="true"
+      />
+      <div
+        className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-hud-scrim/55 to-transparent pointer-events-none -z-10"
+        aria-hidden="true"
+      />
+
       {/* TOP HUD ROW */}
-      <header className="flex items-start justify-between gap-2 sm:gap-4">
-        {/* Top-Left: Explorer Portrait + Level + 4 Survival Meters */}
+      <header className="flex items-start justify-between gap-2 sm:gap-3">
+        {/* TOP-LEFT: Explorer Portrait, Gold Level Pill & 2x2 Survival Meters */}
         <section
-          aria-label="Player survival status"
-          className="pointer-events-auto flex items-center gap-2.5 sm:gap-3 p-2 rounded-2xl bg-dark-surface/85 border-2 border-wood-border shadow-lg"
+          aria-label="Explorer status and survival meters"
+          className="pointer-events-auto flex items-center gap-2 sm:gap-2.5 bg-hud-scrim/85 border-2 border-wood-border rounded-lg p-1.5 sm:p-2 shadow-md shrink-0"
         >
           <button
             type="button"
             onClick={() => onOpenOverlay('skills')}
             aria-label="Open Skills and Progression"
+            title="Skills & Progression"
             className="relative shrink-0 rounded-full focus-visible:outline-2 focus-visible:outline-gold active:scale-95 transition-transform"
           >
-            <img
-              src="/assets/game/explorer_portrait.png"
-              alt="Explorer"
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-full object-cover border-2 border-wood-highlight bg-light-surface"
-            />
-            <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 inline-flex items-center justify-center min-w-5 h-5 px-1.5 rounded-full bg-gold text-on-gold border-2 border-wood-border font-mono text-xs font-bold tabular-nums">
+            <div className="w-12 h-12 sm:w-15 sm:h-15 rounded-full overflow-hidden border-2 border-gold bg-light-secondary">
+              <img
+                src="/assets/game/explorer_portrait.png"
+                alt="Explorer"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <span className="absolute -bottom-1 -right-1 inline-flex items-center justify-center min-w-6 h-6 px-1 rounded-full bg-gold text-on-gold border-2 border-wood-border font-mono text-xs font-bold tabular-nums shadow-sm">
               {player.level}
             </span>
+            {player.skillPoints > 0 && (
+              <span
+                aria-label="Skill point available"
+                className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-light-primary-container border-2 border-wood-border"
+              />
+            )}
           </button>
 
-          <div className="w-32 sm:w-44 flex flex-col gap-1">
+          {/* 2x2 Compact Survival Meters */}
+          <div className="grid grid-cols-2 gap-x-2.5 sm:gap-x-3.5 gap-y-1 min-w-[158px] sm:min-w-[216px]">
             {[
               { label: 'Health', val: meters.health, color: 'bg-health', icon: <Heart className="w-3.5 h-3.5 text-health fill-health" /> },
               { label: 'Hunger', val: meters.hunger, color: 'bg-hunger', icon: <Utensils className="w-3.5 h-3.5 text-hunger" /> },
               { label: 'Thirst', val: meters.thirst, color: 'bg-thirst', icon: <Droplets className="w-3.5 h-3.5 text-thirst fill-thirst" /> },
               { label: 'Energy', val: meters.energy, color: 'bg-energy', icon: <Zap className="w-3.5 h-3.5 text-energy fill-energy" /> },
             ].map((m) => (
-              <div key={m.label} className="flex items-center gap-1.5">
+              <div key={m.label} className="flex items-center gap-1">
                 <span className="shrink-0">{m.icon}</span>
                 <div
-                  className={`flex-1 h-2.5 rounded-full overflow-hidden ${meterTrackClass}`}
+                  className={`w-12 sm:w-19 h-2.5 sm:h-3 rounded-full overflow-hidden ${meterTrackClass}`}
                   role="progressbar"
                   aria-label={m.label}
                   aria-valuenow={Math.round(m.val)}
@@ -246,7 +281,7 @@ export const HUD: React.FC<HUDProps> = ({
                     style={{ width: `${Math.max(0, Math.min(100, m.val))}%` }}
                   />
                 </div>
-                <span className="font-mono text-[11px] text-dark-on-surface w-7 text-right tabular-nums">
+                <span className="font-mono text-[11px] text-on-hud-scrim font-bold w-6 text-right tabular-nums">
                   {Math.round(m.val)}
                 </span>
               </div>
@@ -254,58 +289,90 @@ export const HUD: React.FC<HUDProps> = ({
           </div>
         </section>
 
-        {/* Top-Center: Resource Counters + Day/Night Pill */}
+        {/* TOP-CENTER: Always-Visible Compact Resource Pills + Day/Phase/Region Pill */}
         <section
-          aria-label="Resources and time of day"
-          className="pointer-events-auto hidden md:flex flex-wrap items-center justify-center gap-2"
+          aria-label="Carried resources and island time"
+          className="pointer-events-auto flex flex-wrap items-center justify-center gap-1.5"
         >
-          <div className="flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-dark-surface/85 border-2 border-wood-border shadow-lg">
-            <div className="flex items-center gap-1.5" title="Wood">
-              <ItemIcon id="wood" className="w-5 h-5" />
-              <span className="font-mono text-sm text-dark-on-surface tabular-nums">{inventory.wood || 0}</span>
+          <div className="flex items-center gap-1 sm:gap-1.5 bg-hud-scrim/85 border-2 border-wood-border rounded-full px-2.5 py-1 shadow-md">
+            <div className="flex items-center gap-1" title="Wood">
+              <ItemIcon id="wood" className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="font-mono text-xs sm:text-sm text-on-hud-scrim font-bold tabular-nums">
+                {inventory.wood || 0}
+              </span>
             </div>
-            <div className="w-px h-4 bg-wood-highlight/40" />
-            <div className="flex items-center gap-1.5" title="Stone">
-              <ItemIcon id="stone" className="w-5 h-5" />
-              <span className="font-mono text-sm text-dark-on-surface tabular-nums">{inventory.stone || 0}</span>
+            <span className="w-px h-3.5 bg-wood-highlight/40" />
+            <div className="flex items-center gap-1" title="Stone">
+              <ItemIcon id="stone" className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="font-mono text-xs sm:text-sm text-on-hud-scrim font-bold tabular-nums">
+                {inventory.stone || 0}
+              </span>
             </div>
-            <div className="w-px h-4 bg-wood-highlight/40" />
-            <div className="flex items-center gap-1.5" title="Food">
-              <ItemIcon id="berries" className="w-5 h-5" />
-              <span className="font-mono text-sm text-dark-on-surface tabular-nums">{foodTotal}</span>
+            <span className="w-px h-3.5 bg-wood-highlight/40" />
+            <div className="flex items-center gap-1" title="Food">
+              <ItemIcon id="berries" className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="font-mono text-xs sm:text-sm text-on-hud-scrim font-bold tabular-nums">
+                {foodTotal}
+              </span>
             </div>
-            <div className="w-px h-4 bg-wood-highlight/40" />
-            <div className="flex items-center gap-1.5" title="Metal Ore">
-              <ItemIcon id="metal" className="w-5 h-5" />
-              <span className="font-mono text-sm text-dark-on-surface tabular-nums">{inventory.metal || 0}</span>
+            <span className="hidden lg:inline-block w-px h-3.5 bg-wood-highlight/40" />
+            <div className="hidden lg:flex items-center gap-1" title="Metal Ore">
+              <ItemIcon id="metal" className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="font-mono text-xs sm:text-sm text-on-hud-scrim font-bold tabular-nums">
+                {inventory.metal || 0}
+              </span>
             </div>
           </div>
 
           <button
             type="button"
             onClick={onToggleDayNightPreview}
-            title="Time of Day (tap to advance phase)"
-            className="inline-flex items-center gap-1.5 px-3.5 min-h-10 rounded-full bg-dark-surface/85 text-dark-on-surface border-2 border-wood-border shadow-lg active:translate-y-0.5 transition-transform"
+            title="Time of Day & Region (tap to switch Day/Night preview)"
+            className="inline-flex items-center gap-1.5 bg-hud-scrim/85 border-2 border-wood-border rounded-full px-2.5 sm:px-3 py-1 shadow-md hover:border-gold active:translate-y-0.5 transition-transform duration-75"
           >
             {dayInfo.isNight ? (
-              <Moon className="w-4 h-4 text-dark-tertiary" />
+              <Moon className="w-4 h-4 text-dark-tertiary shrink-0" />
             ) : (
-              <Sun className="w-4 h-4 text-gold" />
+              <Sun className="w-4 h-4 text-gold shrink-0" />
             )}
-            <span className="font-label text-xs whitespace-nowrap">
-              Day {day} · {dayInfo.phaseName}
+            {weather === 'storm' && region !== 'sunken_vault' && (
+              <CloudRain className="w-3.5 h-3.5 text-thirst shrink-0" />
+            )}
+            {weather === 'mist' && region !== 'sunken_vault' && (
+              <Cloud className="w-3.5 h-3.5 text-dark-on-surface-variant shrink-0" />
+            )}
+            <span className="font-label text-[11px] sm:text-xs text-on-hud-scrim whitespace-nowrap">
+              Day {day} · {dayInfo.phaseName} · {regionLabel}
             </span>
           </button>
+
+          {tensionLevel > 0.35 && (
+            <div className="inline-flex items-center gap-1 bg-health/90 border-2 border-wood-border rounded-full px-2.5 py-1 shadow-md animate-pulse">
+              <AlertTriangle className="w-3.5 h-3.5 text-white shrink-0" />
+              <span className="font-label text-[11px] text-white whitespace-nowrap">
+                Danger Nearby
+              </span>
+            </div>
+          )}
+
+          {scoutTimer > 0 && (
+            <div className="inline-flex items-center gap-1 bg-hud-scrim/90 border-2 border-gold rounded-full px-2.5 py-1 shadow-md">
+              <Radar className="w-3.5 h-3.5 text-gold" />
+              <span className="font-mono text-[11px] font-bold text-gold tabular-nums">
+                Scout {Math.ceil(scoutTimer)}s
+              </span>
+            </div>
+          )}
         </section>
 
-        {/* Top-Right: Quick Navigation + Pause/Settings */}
-        <nav aria-label="Game menus" className="pointer-events-auto flex items-center gap-1.5 sm:gap-2">
+        {/* TOP-RIGHT: Carved-Wood Quick Navigation + Pause/Settings */}
+        <nav aria-label="Game menus" className="pointer-events-auto flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => onOpenOverlay('farming')}
             aria-label="Farming and Animal Care"
             title="Farming & Animals"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5"
+            className="w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75 shadow-md"
           >
             <Sprout className="w-5 h-5 text-dark-primary" />
           </button>
@@ -314,60 +381,59 @@ export const HUD: React.FC<HUDProps> = ({
             onClick={() => onOpenOverlay('building')}
             aria-label="Build Mode"
             title="Build Structures"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5"
+            className="w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75 shadow-md"
           >
             <Hammer className="w-5 h-5 text-gold" />
           </button>
           <button
             type="button"
             onClick={() => onOpenOverlay('map')}
-            aria-label="Island Map"
-            title="Island Map"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5"
+            aria-label="Open World Map"
+            title="World Map"
+            className="w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75 shadow-md"
           >
             <MapIcon className="w-5 h-5" />
           </button>
           <button
             type="button"
             onClick={() => onOpenOverlay('missions')}
-            aria-label="Story Clues & Missions"
-            title="Journal & Clues"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5"
+            aria-label="Open Story Journal"
+            title="Story Journal & Clues"
+            className="relative w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75 shadow-md"
           >
             <BookOpen className="w-5 h-5" />
+            {hasUndiscoveredClues && (
+              <span
+                aria-hidden="true"
+                className="absolute -top-1 -right-1 inline-block w-3.5 h-3.5 rounded-full bg-gold border-2 border-wood-border"
+              />
+            )}
           </button>
           <button
             type="button"
             onClick={() => onOpenOverlay('pause_settings')}
-            aria-label="Pause and Settings"
+            aria-label="Pause Game and Settings"
             title="Pause & Settings"
-            className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-lg active:translate-y-0.5"
+            className="w-10 h-10 sm:w-12 sm:h-12 flex items-center justify-center rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75 shadow-md"
           >
-            <Settings className="w-5 h-5" />
+            <Pause className="w-5 h-5" />
           </button>
         </nav>
       </header>
 
-      {/* MIDDLE CONTEXTUAL PROXIMITY & AUTOSAVE FEEDBACK */}
-      <div className="flex items-center justify-between gap-2 px-1">
-        {nearestTarget ? (
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-dark-surface/85 text-dark-on-surface border border-gold/70 shadow">
+      {/* FLOATING PROXIMITY PROMPT & AUTOSAVE BADGE */}
+      <div className="flex items-center justify-center relative px-2">
+        {nearestTarget && (
+          <div className="inline-flex items-center gap-1.5 bg-hud-scrim/85 border-2 border-gold rounded-full px-3.5 py-1 shadow-md">
             <Compass className="w-4 h-4 text-gold shrink-0" />
-            <span className="font-label text-xs whitespace-nowrap">
-              {nearestTarget.label} in range · Tap {nearestTarget.actionLabel}
+            <span className="font-label text-xs sm:text-sm text-on-hud-scrim whitespace-nowrap">
+              {nearestTarget.label} · {nearestTarget.actionLabel}
             </span>
-          </div>
-        ) : (
-          <div className="md:hidden inline-flex items-center gap-2 px-3 py-1 rounded-full bg-dark-surface/75 text-dark-on-surface border border-wood-border text-xs font-mono tabular-nums">
-            <span>W:{inventory.wood || 0}</span>
-            <span>S:{inventory.stone || 0}</span>
-            <span>F:{foodTotal}</span>
-            <span>· D{day} {dayInfo.phaseName}</span>
           </div>
         )}
 
         {autosaveNotice && (
-          <div className="ml-auto inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-dark-surface/85 text-dark-primary border border-wood-border shadow">
+          <div className="absolute right-1 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-hud-scrim/90 text-dark-primary border border-wood-border shadow">
             <Save className="w-3.5 h-3.5" />
             <span className="font-label text-xs whitespace-nowrap">{autosaveNotice}</span>
           </div>
@@ -376,10 +442,11 @@ export const HUD: React.FC<HUDProps> = ({
 
       {/* BOTTOM CONTROLS ROW */}
       <footer className="flex items-end justify-between gap-2 sm:gap-4">
-        {/* Bottom-Left: Touch Virtual Joystick */}
+        {/* BOTTOM-LEFT: Touch Virtual Joystick */}
         <div
           ref={joyBaseRef}
-          aria-label="Movement joystick"
+          aria-label="Virtual movement joystick"
+          role="application"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             activePointerRef.current = e.pointerId;
@@ -396,24 +463,26 @@ export const HUD: React.FC<HUDProps> = ({
             }
           }}
           onPointerCancel={resetJoystick}
-          className={`pointer-events-auto relative ${joySize} rounded-full bg-dark-surface/60 border-2 border-light-surface/45 flex items-center justify-center shadow-lg touch-none select-none shrink-0`}
+          className={`pointer-events-auto relative ${joySize} rounded-full bg-hud-scrim/50 border-2 border-wood-highlight/75 flex items-center justify-center shadow-lg touch-none select-none shrink-0`}
         >
-          <span className="absolute top-1.5 text-[10px] text-dark-on-surface/70 font-bold">▲</span>
-          <span className="absolute bottom-1.5 text-[10px] text-dark-on-surface/70 font-bold">▼</span>
-          <span className="absolute left-2 text-[10px] text-dark-on-surface/70 font-bold">◀</span>
-          <span className="absolute right-2 text-[10px] text-dark-on-surface/70 font-bold">▶</span>
+          <ChevronUp className="w-4 h-4 absolute top-1.5 text-on-hud-scrim/70 pointer-events-none" />
+          <ChevronDown className="w-4 h-4 absolute bottom-1.5 text-on-hud-scrim/70 pointer-events-none" />
+          <ChevronLeft className="w-4 h-4 absolute left-1.5 text-on-hud-scrim/70 pointer-events-none" />
+          <ChevronRight className="w-4 h-4 absolute right-1.5 text-on-hud-scrim/70 pointer-events-none" />
           <div
             style={{ transform: `translate(${knobOffset.x}px, ${knobOffset.y}px)` }}
-            className="w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-light-surface/90 border-2 border-wood-border shadow-md pointer-events-none"
-          />
+            className="w-13 h-13 sm:w-16 sm:h-16 rounded-full bg-light-surface-container/95 border-4 border-wood-border shadow-md flex items-center justify-center pointer-events-none"
+          >
+            <div className="w-5 h-5 rounded-full bg-wood-highlight/40" />
+          </div>
         </div>
 
-        {/* Bottom-Center: Hotbar + Inventory + Crafting */}
+        {/* BOTTOM-CENTER: 6-Slot Numbered Hotbar + Backpack + Craft */}
         <nav
-          aria-label="Quick hotbar"
-          className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 p-1.5 sm:p-2 rounded-2xl bg-dark-surface/85 border-2 border-wood-border shadow-xl overflow-x-auto max-w-[54vw] sm:max-w-none"
+          aria-label="Quick access hotbar"
+          className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 bg-hud-scrim/85 border-2 border-wood-border rounded-lg p-1.5 shadow-md overflow-x-auto max-w-[52vw] sm:max-w-none"
         >
-          {player.hotbar.map((itemId, idx) => {
+          {player.hotbar.slice(0, 6).map((itemId, idx) => {
             const active = player.activeHotbarIndex === idx;
             const count = itemId ? inventory[itemId] || 0 : 0;
             const itemDef = itemId ? ITEMS[itemId] : null;
@@ -422,25 +491,33 @@ export const HUD: React.FC<HUDProps> = ({
                 key={idx}
                 type="button"
                 onClick={() => onSelectHotbar(idx)}
-                aria-label={itemDef ? itemDef.name : `Empty slot ${idx + 1}`}
+                aria-label={itemDef ? `${itemDef.name}${active ? ' (Selected)' : ''}` : `Empty slot ${idx + 1}`}
                 aria-pressed={active}
-                className={`relative w-11 h-11 sm:w-13 sm:h-13 rounded-xl border-2 flex items-center justify-center shrink-0 transition-transform active:scale-95 ${
+                className={`relative w-11 h-11 sm:w-13 sm:h-13 rounded border-2 flex items-center justify-center shrink-0 active:translate-y-0.5 transition-transform duration-75 ${
                   active
-                    ? 'bg-light-primary-container text-light-on-primary border-gold shadow'
-                    : 'bg-light-surface-container-high text-light-on-surface border-wood-border'
+                    ? 'bg-light-secondary-container border-gold ring-2 ring-gold'
+                    : 'bg-dark-surface-container-high border-wood-border hover:border-wood-highlight'
                 }`}
               >
+                <span
+                  className={`absolute top-0.5 left-1 font-mono text-[10px] font-bold leading-none ${
+                    active ? 'text-wood-border' : 'text-on-hud-scrim/70'
+                  }`}
+                >
+                  {idx + 1}
+                </span>
+
                 {itemId && count > 0 ? (
                   <>
                     <ItemIcon id={itemId} className="w-7 h-7 sm:w-8 sm:h-8" />
                     {itemDef && !itemDef.equipSlot && (
-                      <span className="absolute -bottom-1 -right-1 px-1 rounded-full bg-gold text-on-gold border border-wood-border font-mono text-[10px] font-bold tabular-nums">
+                      <span className="absolute bottom-0.5 right-1 font-mono text-[11px] font-bold text-gold leading-none tabular-nums drop-shadow-[0_1px_1px_rgba(0,0,0,0.9)]">
                         {count}
                       </span>
                     )}
                   </>
                 ) : (
-                  <span className="w-2 h-2 rounded-full bg-wood-border/25" />
+                  <span className="w-2 h-2 rounded-full bg-wood-highlight/25" />
                 )}
               </button>
             );
@@ -451,11 +528,11 @@ export const HUD: React.FC<HUDProps> = ({
           <button
             type="button"
             onClick={() => onOpenOverlay('inventory')}
-            aria-label="Open Inventory"
-            title="Inventory"
-            className="w-11 h-11 sm:w-13 sm:h-13 rounded-xl bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 flex items-center justify-center shrink-0 shadow active:translate-y-0.5"
+            aria-label="Open Full Inventory"
+            title="Inventory Backpack"
+            className="w-11 h-11 sm:w-13 sm:h-13 rounded bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 flex items-center justify-center shrink-0 hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75"
           >
-            <Backpack className="w-6 h-6" />
+            <Backpack className="w-5 h-5 sm:w-6 sm:h-6" />
           </button>
 
           <button
@@ -463,32 +540,43 @@ export const HUD: React.FC<HUDProps> = ({
             onClick={() => onOpenOverlay('crafting')}
             aria-label="Open Crafting"
             title="Crafting"
-            className="w-11 h-11 sm:w-13 sm:h-13 rounded-xl bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 flex items-center justify-center shrink-0 shadow active:translate-y-0.5"
+            className="w-11 h-11 sm:w-13 sm:h-13 rounded bg-light-primary-container text-light-on-primary border-2 border-wood-border border-b-4 flex items-center justify-center shrink-0 hover:bg-light-primary active:translate-y-0.5 active:border-b-2 transition-transform duration-75"
           >
-            <Flame className="w-6 h-6 text-gold" />
+            <Flame className="w-5 h-5 sm:w-6 sm:h-6 text-gold" />
           </button>
         </nav>
 
-        {/* Bottom-Right: Attack + Context-Sensitive Interact */}
-        <div className="pointer-events-auto flex items-end gap-2.5 sm:gap-3 shrink-0">
+        {/* BOTTOM-RIGHT: Stitch 3-Button Action Cluster (Build / Attack / Interact) */}
+        <section aria-label="Action buttons" className="pointer-events-auto flex items-end gap-2 sm:gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => onOpenOverlay('building')}
+            aria-label="Quick Build Mode"
+            title="Build Structures"
+            className={`hidden sm:flex ${secondaryActionSize} rounded-full bg-light-secondary text-light-on-secondary border-2 border-wood-border border-b-4 shadow-md flex-col items-center justify-center hover:bg-wood-highlight active:translate-y-0.5 active:border-b-2 transition-transform duration-75`}
+          >
+            <Hammer className="w-5 h-5" />
+            <span className="font-label text-[11px] leading-none">Build</span>
+          </button>
+
           <button
             type="button"
             onClick={onAttack}
             aria-label="Attack"
-            className={`${attackSize} rounded-full bg-light-secondary text-light-on-secondary border-4 border-wood-border shadow-xl flex flex-col items-center justify-center gap-0.5 active:translate-y-0.5 transition-transform`}
+            className={`${secondaryActionSize} rounded-full bg-health text-white border-2 border-wood-border border-b-4 shadow-md flex flex-col items-center justify-center gap-0.5 active:translate-y-0.5 active:border-b-2 transition-transform duration-75`}
           >
             <Swords className="w-5 h-5 sm:w-6 sm:h-6" />
-            <span className="font-label text-[10px] sm:text-xs leading-none">Attack</span>
+            <span className="font-label text-[10px] sm:text-[11px] leading-none">Attack</span>
           </button>
 
           <button
             type="button"
             onClick={onInteract}
-            aria-label={nearestTarget ? nearestTarget.actionLabel : 'Interact'}
-            className={`${interactSize} rounded-full border-4 shadow-xl flex flex-col items-center justify-center gap-0.5 active:translate-y-0.5 transition-transform ${
+            aria-label={nearestTarget ? `${nearestTarget.label} ${nearestTarget.actionLabel}` : 'Interact'}
+            className={`${interactSize} rounded-full border-2 border-b-4 shadow-lg flex flex-col items-center justify-center gap-0.5 active:translate-y-0.5 active:border-b-2 transition-transform duration-75 ${
               nearestTarget
-                ? 'bg-light-primary-container text-light-on-primary border-gold'
-                : 'bg-dark-surface-container-high text-dark-on-surface-variant border-wood-border opacity-80'
+                ? 'bg-light-primary hover:bg-light-primary-container text-light-on-primary border-wood-border ring-2 ring-gold/60'
+                : 'bg-dark-surface-container-high text-dark-on-surface-variant border-wood-border opacity-85'
             }`}
           >
             <Hand className="w-6 h-6 sm:w-7 sm:h-7" />
@@ -496,13 +584,8 @@ export const HUD: React.FC<HUDProps> = ({
               {nearestTarget ? nearestTarget.actionLabel : 'Interact'}
             </span>
           </button>
-        </div>
+        </section>
       </footer>
-
-      {/* Hidden unused icon check safety */}
-      <span className="hidden">
-        <Pause />
-      </span>
     </div>
   );
 };

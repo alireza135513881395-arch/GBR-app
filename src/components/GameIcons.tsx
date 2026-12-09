@@ -141,6 +141,40 @@ export const ItemIcon: React.FC<{ id: ItemId; className?: string }> = ({ id, cla
           <path d="M27 21 C25 18 26 14 29 12 C31 15 31 19 27 21 Z" fill="#FFEB3B" />
         </svg>
       );
+    case 'lantern':
+      return (
+        <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+          <path d="M18 14 C18 9 30 9 30 14" fill="none" stroke="#455A64" strokeWidth="2.8" strokeLinecap="round" />
+          <rect x="15" y="14" width="18" height="4" rx="2" fill="#455A64" stroke="#1C313A" strokeWidth="1.8" />
+          <rect x="17" y="18" width="14" height="17" rx="3" fill="#FFF176" stroke="#37474F" strokeWidth="2.2" />
+          <path d="M24 21 C27 25 27 30 24 32 C21 30 21 25 24 21 Z" fill="#FF6D00" />
+          <rect x="14" y="35" width="20" height="5" rx="2" fill="#37474F" stroke="#1C313A" strokeWidth="1.8" />
+        </svg>
+      );
+    case 'bandage':
+      return (
+        <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+          <rect x="10" y="16" width="28" height="16" rx="7" transform="rotate(-25 24 24)" fill="#FFF8E7" stroke="#5E452A" strokeWidth="2.4" />
+          <rect x="18" y="18" width="12" height="12" rx="2" transform="rotate(-25 24 24)" fill="#FFCDD2" stroke="#D32F2F" strokeWidth="1.5" />
+          <path d="M24 20 V28 M20 24 H28" stroke="#D32F2F" strokeWidth="2.6" strokeLinecap="round" />
+        </svg>
+      );
+    case 'obsidian':
+      return (
+        <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+          <path d="M12 36 L18 12 L28 9 L37 22 L33 38 Z" fill="#2A1B3D" stroke="#0F0817" strokeWidth="2.4" strokeLinejoin="round" />
+          <polygon points="19,16 26,13 28,24 21,26" fill="#7C4DFF" />
+          <polygon points="29,21 34,23 31,32 26,30" fill="#B388FF" />
+        </svg>
+      );
+    case 'obsidian_spear':
+      return (
+        <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
+          <path d="M9 39 L33 15" stroke="#4A2714" strokeWidth="4.8" strokeLinecap="round" />
+          <polygon points="29,12 42,6 36,19" fill="#651FFF" stroke="#1A0B2E" strokeWidth="2.4" strokeLinejoin="round" />
+          <polygon points="32,12 39,9 35,16" fill="#B388FF" />
+        </svg>
+      );
     case 'leather_vest':
       return (
         <svg viewBox="0 0 48 48" className={className} aria-hidden="true">

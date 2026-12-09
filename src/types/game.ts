@@ -15,9 +15,18 @@ export type OverlayId =
   | 'map'
   | 'skills'
   | 'missions'
-  | 'pause_settings';
+  | 'pause_settings'
+  | 'shelter'
+  | 'voyage';
+
+export type RegionId = 'main' | 'mist_reef' | 'shadow_hollow' | 'ashpeak_isle' | 'sunken_vault';
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
+
+export type ResolvedGraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
+export type GraphicsQuality = 'auto' | ResolvedGraphicsQuality;
+
+export type WeatherType = 'clear' | 'mist' | 'storm' | 'ashfall';
 
 export type ItemCategory = 'resources' | 'food' | 'tools' | 'equipment' | 'seeds';
 
@@ -42,6 +51,10 @@ export type ItemId =
   | 'iron_spear'
   | 'watering_can'
   | 'torch'
+  | 'lantern'
+  | 'bandage'
+  | 'obsidian'
+  | 'obsidian_spear'
   | 'leather_vest'
   | 'boat_kit';
 
@@ -115,11 +128,25 @@ export type ResourceNodeType =
   | 'herb_patch'
   | 'fresh_pond'
   | 'ruin_relic'
-  | 'shore_dock';
+  | 'shore_dock'
+  | 'driftwood'
+  | 'supply_crate'
+  | 'tide_pool'
+  | 'reef_crystal'
+  | 'mist_obelisk'
+  | 'cavern_entrance'
+  | 'cavern_exit'
+  | 'obsidian_vein'
+  | 'ancient_chest'
+  | 'abandoned_camp'
+  | 'lantern_shrine'
+  | 'swamp_pool'
+  | 'lava_vent';
 
 export interface ResourceNode {
   id: string;
   type: ResourceNodeType;
+  region?: RegionId;
   x: number;
   y: number;
   radius: number;
@@ -147,6 +174,7 @@ export interface WorldAnimal {
   id: string;
   species: AnimalSpecies;
   name: string;
+  region?: RegionId;
   x: number;
   y: number;
   vx: number;
@@ -159,12 +187,22 @@ export interface WorldAnimal {
   moveTimer: number;
 }
 
-export type EnemySpecies = 'wolf' | 'bear' | 'goblin' | 'shadow_beast';
+export type EnemySpecies =
+  | 'wolf'
+  | 'bear'
+  | 'goblin'
+  | 'shadow_beast'
+  | 'bandit'
+  | 'bandit_scout'
+  | 'bandit_brute';
+
+export type EnemyAIState = 'patrol' | 'investigate' | 'chase' | 'guard' | 'return';
 
 export interface WorldEnemy {
   id: string;
   species: EnemySpecies;
   name: string;
+  region?: RegionId;
   x: number;
   y: number;
   homeX: number;
@@ -178,6 +216,13 @@ export interface WorldEnemy {
   attackCooldown: number;
   hitFlash: number;
   respawnTimer: number;
+  aiState?: EnemyAIState;
+  patrolPoints?: [number, number][];
+  patrolIndex?: number;
+  targetX?: number;
+  targetY?: number;
+  alertTimer?: number;
+  isLeader?: boolean;
 }
 
 export interface StoryClue {
@@ -218,6 +263,7 @@ export interface GameSettings {
   sfxVolume: number;
   largeControls: boolean;
   highContrastMeters: boolean;
+  graphicsQuality: GraphicsQuality;
 }
 
 export interface FloatingText {
@@ -275,6 +321,14 @@ export interface GameState {
   discoveredZones: string[];
   boatBuilt: boolean;
   mistReefUnlocked: boolean;
+  shadowHollowUnlocked?: boolean;
+  ashpeakUnlocked?: boolean;
+  sunkenVaultUnlocked?: boolean;
+  activeRegion: RegionId;
+  scoutTimer: number;
+  weather?: WeatherType;
+  weatherTimer?: number;
+  tensionLevel?: number;
   stats: {
     cropsHarvested: number;
     animalsTamed: number;
