@@ -273,11 +273,14 @@ export function findNearestInteraction(state: GameState): InteractionTarget | nu
 }
 
 export function getDiscoveredZoneAt(x: number, y: number): string | null {
-  if (y > 1240) return 'Southern Beach';
-  if (y < 460 && x > 850 && x < 1450) return 'Northern Stone Ruins';
-  if (x > 1250 && y > 680 && y < 1050) return 'Freshwater Pond';
-  if (x < 680) return 'Western Pine Woods';
-  if (x > 1520 && y < 650) return 'Highland Ore Ridge';
+  if (y > 1580) return 'Southern Beach';
+  if (x > 2050 && y > 560 && y < 1450) return 'Eastern Wild Coast';
+  if (y < 500 && x > 900 && x < 1750) return 'Northern Stone Ruins';
+  if (x > 1450 && y > 760 && y < 1320) return 'Freshwater Pond';
+  if (x < 760 && y < 1450) return 'Western Pine Woods';
+  if (x > 1750 && y < 700) return 'Highland Ore Ridge';
+  if (y < 720) return 'Northern Cliffs';
+  if (x < 850 && y > 1450) return 'Southwestern Dunes';
   return 'Base Clearing';
 }
 

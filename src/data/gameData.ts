@@ -13,9 +13,9 @@ import {
   WorldEnemy,
 } from '../types/game';
 
-export const WORLD_WIDTH = 2200;
-export const WORLD_HEIGHT = 1560;
-export const ISLAND_MARGIN = 150;
+export const WORLD_WIDTH = 2800;
+export const WORLD_HEIGHT = 1980;
+export const ISLAND_MARGIN = 180;
 
 export const DEFAULT_SETTINGS: GameSettings = {
   difficulty: 'normal',

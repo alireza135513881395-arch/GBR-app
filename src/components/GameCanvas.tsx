@@ -204,6 +204,40 @@ export const GameCanvas: React.FC<GameCanvasProps> = ({
         }
       }
 
+      // Expanded-world biomes: eastern wild coast, northern cliffs and southern dunes.
+      // These are terrain layers only; gameplay bounds and collision use the same world ellipse.
+      ctx.fillStyle = '#477F39';
+      ctx.beginPath();
+      ctx.ellipse(2240, 1010, 390, 520, -0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#82958A';
+      ctx.beginPath();
+      ctx.ellipse(1420, 250, 520, 155, 0.04, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#D8B978';
+      ctx.beginPath();
+      ctx.ellipse(980, 1690, 720, 180, -0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#315F32';
+      for (let i = 0; i < 34; i++) {
+        const x = 1980 + (i % 6) * 92 + Math.sin(i * 2.1) * 24;
+        const y = 700 + Math.floor(i / 6) * 132 + Math.cos(i * 1.7) * 20;
+        ctx.beginPath();
+        ctx.arc(x, y, 22 + (i % 3) * 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Extended trails encourage exploration beyond the original central clearing.
+      ctx.strokeStyle = '#C9A46B';
+      ctx.lineWidth = 30;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(1330, 900);
+      ctx.quadraticCurveTo(1680, 850, 1960, 980);
+      ctx.quadraticCurveTo(2190, 1110, 2380, 1280);
+      ctx.moveTo(1120, 1340);
+      ctx.quadraticCurveTo(1050, 1540, 980, 1680);
+      ctx.stroke();
+
       // Starter base farm plots visual indicator near clearing
       drawBaseFarmRows(ctx, gs);
 
